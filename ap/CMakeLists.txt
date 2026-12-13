@@ -4,6 +4,7 @@ set(srcs
     power_manager.c
     target_uart.c
     can_tool.c
+    can_usb_cdc.c
     swd_probe.c
     cmsis_dap.c
     dap_usb.c

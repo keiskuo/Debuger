@@ -5,12 +5,14 @@
 #include <components/usb.h>
 #include <components/usb_types.h>
 #include <components/cherryusb/usbd_core.h>
+#include <components/cherryusb/usb_cdc.h>
 #include <components/cherryusb/usb_hid.h>
 #include <common/bk_kernel_err.h>
 #include <driver/gpio.h>
 #include <os/os.h>
 
 #include "gpio_driver.h"
+#include "can_usb_cdc.h"
 #include "swo_capture.h"
 
 #define TAG "cmsis_dap"
@@ -18,7 +20,7 @@
 #define DAP_USB_IN_EP 0x81
 #define DAP_USB_OUT_EP 0x02
 #define DAP_USB_PACKET_SIZE CMSIS_DAP_PACKET_SIZE
-#define DAP_USB_CONFIG_DESC_SIZE (9 + 9 + 9 + 7 + 7)
+#define DAP_USB_CONFIG_DESC_SIZE (9 + 9 + 9 + 7 + 7 + CDC_ACM_DESCRIPTOR_LEN)
 #define DAP_USB_VID 0xffff
 #define DAP_USB_PID 0x7258
 #define DAP_USB_MAX_POWER 250
@@ -68,7 +70,7 @@ static const uint8_t s_dap_report_descriptor[] = {
 static const uint8_t s_dap_usb_descriptor[] = {
     USB_DEVICE_DESCRIPTOR_INIT(USB_2_0, 0x00, 0x00, 0x00,
                                DAP_USB_VID, DAP_USB_PID, 0x0100, 0x01),
-    USB_CONFIG_DESCRIPTOR_INIT(DAP_USB_CONFIG_DESC_SIZE, 0x01, 0x01,
+    USB_CONFIG_DESCRIPTOR_INIT(DAP_USB_CONFIG_DESC_SIZE, 0x03, 0x01,
                                USB_CONFIG_BUS_POWERED, DAP_USB_MAX_POWER),
     0x09,
     USB_DESCRIPTOR_TYPE_INTERFACE,
@@ -100,6 +102,8 @@ static const uint8_t s_dap_usb_descriptor[] = {
     0x03,
     WBVAL(DAP_USB_PACKET_SIZE),
     0x01,
+    CDC_ACM_DESCRIPTOR_INIT(0x01, 0x83, 0x04, 0x84,
+                            DAP_USB_PACKET_SIZE, 0x00),
     USB_LANGID_INIT(DAP_USB_LANGID),
     0x1a, USB_DESCRIPTOR_TYPE_STRING,
     'P', 0x00, 'r', 0x00, 'a', 0x00, 'c', 0x00, 't', 0x00, 'i', 0x00,
@@ -346,6 +350,12 @@ bk_err_t cmsis_dap_init(void)
     s_dap_in_endpoint.ep_addr = DAP_USB_IN_EP;
     usbd_add_endpoint(&s_dap_in_endpoint);
 
+    result = can_usb_cdc_register();
+    if (result != BK_OK) {
+        BK_LOGE(TAG, "CAN CDC interface registration failed: %d\r\n", result);
+        return result;
+    }
+
     result = dap_usb_select_device_path();
     if (result != BK_OK) {
         BK_LOGE(TAG, "USB switch selection failed: %d\r\n", result);
@@ -362,6 +372,6 @@ bk_err_t cmsis_dap_init(void)
         return result;
     }
 
-    BK_LOGI(TAG, "CMSIS-DAP HID ready; SWDIO=P8, SWCLK=P9, nRESET=P0, SWO=P1\r\n");
+    BK_LOGI(TAG, "USB composite ready: CMSIS-DAP HID and CAN CDC ACM\r\n");
     return BK_OK;
 }

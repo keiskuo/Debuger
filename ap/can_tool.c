@@ -1,4 +1,5 @@
-#include <bk_private/bk_cli.h>
+#include "can_tool.h"
+
 #include <components/log.h>
 #include <driver/can.h>
 #include <driver/can_types.h>
@@ -89,7 +90,8 @@ static bool can_tool_parse_id(const char *text, uint32_t *id)
     return can_tool_parse_uint(text, base, id);
 }
 
-static void can_tool_set_bitrate(char *output, int output_size, const char *name)
+static void can_tool_set_bitrate(char *output, size_t output_size,
+                                 const char *name)
 {
     static const struct {
         const char *name;
@@ -123,7 +125,7 @@ static void can_tool_set_bitrate(char *output, int output_size, const char *name
              "Unsupported bitrate. Use 125k|250k|500k|800k|1m\r\n");
 }
 
-static void can_tool_send(char *output, int output_size, const char *id_text,
+static void can_tool_send(char *output, size_t output_size, const char *id_text,
                           const char *data_text)
 {
     uint32_t id;
@@ -168,7 +170,8 @@ static uint32_t can_tool_dlc_to_length(uint8_t dlc)
     return fd_lengths[dlc & 0x0F];
 }
 
-static void can_tool_receive(char *output, int output_size, uint32_t timeout_ms)
+static void can_tool_receive(char *output, size_t output_size,
+                             uint32_t timeout_ms)
 {
     uint8_t header[CAN_RX_HEADER_SIZE];
     uint8_t data[CAN_MAX_DATA_SIZE];
@@ -205,7 +208,7 @@ static void can_tool_receive(char *output, int output_size, uint32_t timeout_ms)
     int written = snprintf(output, output_size,
                            "CAN RX id=0x%08lx dlc=%u data=",
                            (unsigned long)id, header[0] & 0x0F);
-    if (written < 0 || written >= output_size) {
+    if (written < 0 || (size_t)written >= output_size) {
         return;
     }
 
@@ -224,47 +227,64 @@ static void can_tool_receive(char *output, int output_size, uint32_t timeout_ms)
     }
 }
 
-static void can_tool_command(char *output, int output_size, int argc, char **argv)
+void can_tool_process_command(char *command, char *response,
+                              size_t response_size)
 {
-    if (argc == 2 && strcmp(argv[1], "status") == 0) {
-        snprintf(output, output_size,
+    if (command == NULL || response == NULL || response_size == 0) {
+        return;
+    }
+
+    char *argv[5];
+    int argc = 0;
+    char *save_pointer = NULL;
+    for (char *token = strtok_r(command, " \t", &save_pointer);
+         token != NULL;
+         token = strtok_r(NULL, " \t", &save_pointer)) {
+        if (argc >= (int)(sizeof(argv) / sizeof(argv[0]))) {
+            snprintf(response, response_size, "Too many command arguments\r\n");
+            return;
+        }
+        argv[argc++] = token;
+    }
+
+    if (argc == 2 && strcmp(argv[0], "can") == 0 &&
+        strcmp(argv[1], "status") == 0) {
+        snprintf(response, response_size,
                  "CAN ready: nominal bitrate=%s, TX=P44 RX=P45 STBY=P46\r\n",
                  s_can_bit_rate_name);
         return;
     }
 
-    if (argc == 3 && strcmp(argv[1], "bitrate") == 0) {
-        can_tool_set_bitrate(output, output_size, argv[2]);
+    if (argc == 3 && strcmp(argv[0], "can") == 0 &&
+        strcmp(argv[1], "bitrate") == 0) {
+        can_tool_set_bitrate(response, response_size, argv[2]);
         return;
     }
 
-    if (argc == 4 && strcmp(argv[1], "send") == 0) {
-        can_tool_send(output, output_size, argv[2], argv[3]);
+    if (argc == 4 && strcmp(argv[0], "can") == 0 &&
+        strcmp(argv[1], "send") == 0) {
+        can_tool_send(response, response_size, argv[2], argv[3]);
         return;
     }
 
-    if ((argc == 2 || argc == 3) && strcmp(argv[1], "read") == 0) {
+    if ((argc == 2 || argc == 3) && strcmp(argv[0], "can") == 0 &&
+        strcmp(argv[1], "read") == 0) {
         uint32_t timeout_ms = CAN_DEFAULT_TIMEOUT_MS;
         if (argc == 3 &&
             (!can_tool_parse_uint(argv[2], 10, &timeout_ms) ||
              timeout_ms == 0 || timeout_ms > CAN_MAX_TIMEOUT_MS)) {
-            snprintf(output, output_size,
+            snprintf(response, response_size,
                      "Invalid timeout (expected 1..%u ms)\r\n",
                      CAN_MAX_TIMEOUT_MS);
             return;
         }
-        can_tool_receive(output, output_size, timeout_ms);
+        can_tool_receive(response, response_size, timeout_ms);
         return;
     }
 
-    snprintf(output, output_size,
+    snprintf(response, response_size,
              "Usage: can status|bitrate <125k|250k|500k|800k|1m>|send <id> <hex|->|read [timeout_ms]\r\n");
 }
-
-static const struct cli_command s_can_tool_commands[] = {
-    {"can", "can status|bitrate <rate>|send <id> <hex|->|read [timeout_ms]",
-     can_tool_command},
-};
 
 bk_err_t can_tool_init(void)
 {
@@ -274,15 +294,6 @@ bk_err_t can_tool_init(void)
         return result;
     }
 
-    int register_result = cli_register_commands(
-        s_can_tool_commands,
-        sizeof(s_can_tool_commands) / sizeof(s_can_tool_commands[0]));
-    if (register_result != 0) {
-        BK_LOGE(TAG, "Unable to register CAN CLI command: %d\r\n",
-                register_result);
-        return BK_FAIL;
-    }
-
-    BK_LOGI(TAG, "CAN CLI ready: P44 TX, P45 RX, P46 standby\r\n");
+    BK_LOGI(TAG, "CAN controller initialized: P44 TX, P45 RX, P46 standby\r\n");
     return BK_OK;
 }
