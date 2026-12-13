@@ -4,7 +4,7 @@
 
 #define TAG "power_manager"
 
-#define POWER_HOLD_GPIO GPIO_34
+#define POWER_HOLD_GPIO GPIO_35
 #define POWER_KEY_GPIO GPIO_39
 #define POWER_HOLD_TIME_MS 5000
 #define POWER_KEY_DEBOUNCE_MS 50
