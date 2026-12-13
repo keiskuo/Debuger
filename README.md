@@ -6,7 +6,7 @@
 
 ## 当前状态
 
-当前仓库已包含基础电源控制和 UART2 调试命令；其他板载外设仍待开发：
+当前仓库已包含基础电源控制、UART2 调试命令和 CMSIS-DAP HID/SWD 探针；其他板载外设仍待开发：
 
 - 开机按键连续按住 5 秒后，AP 核通过 P35/GPIO35 拉高 `PWR_EN` 保持系统供电；未达到时限则不拉高保持信号，硬件电源链路自然关断。
 - 原理图中的 SW2 按下时将 `SYS_VIN` 接到 DC-DC 的 `EN`，先启动系统；同时经 Q3 拉低 `KEY_IN`。BK7258 检测到长按后，通过 D2 将 P35/GPIO35 的高电平送到 DC-DC `EN`，接管电源保持。
@@ -17,10 +17,12 @@
 - CP 核初始化并注册 CP 用户入口。
 - CP 启动时打开 APP 的 CP1 电源模块。
 - UART0/CH340 用作升级与系统 CLI 调试控制台；UART2 外部调试串口默认配置为 115200 8N1，并提供命令用于调整波特率、发送和读取十六进制数据。
+- SWD 探针使用 P8/SWDIO、P9/SWCLK、P0/nRESET 和 P1/SWO；USB Device HID 提供 CMSIS-DAP v1 基础 SWD 传输、复位和时钟配置。SWO 数据流尚未实现。
+- P13 控制 USB 数据开关：固件启动后拉高以连接 BK7258 USB Device；低电平连接 CH340。两种功能共用 USB-C 数据线，不能同时枚举。
 - 已配置 BK7258 双核分区、外设 GPIO 和 8 MB PSRAM。
 - 已通过 `make bk7258` 完成完整固件打包。
 
-SWD、CAN、TF 卡、LCD、I2C、音频、电池检测等功能目前处于硬件预留或待固件开发状态。电源和 UART2 固件均已通过完整固件编译；按键开关机及 UART2 实际收发仍需在板上验证。
+CAN、TF 卡、LCD、I2C、音频、电池检测等功能目前处于硬件预留或待固件开发状态。电源、UART2 及 CMSIS-DAP 固件均已通过完整固件编译；SWD 目标通信、USB 枚举、按键开关机及 UART2 实际收发仍需在板上验证。USB 描述符中的 VID/PID 目前为开发占位值，量产前需替换为已分配的标识。
 
 ## 产品定位
 
@@ -68,11 +70,11 @@ SWD、CAN、TF 卡、LCD、I2C、音频、电池检测等功能目前处于硬�
 | USB | `USB_DP`、`USB_DN`、USB Type-C | USB 2.0 与数据切换 |
 | 串口下载/调试 | `UART0_TX`、`UART0_RX`、CH340X | GPIO10 为 UART0_RX，GPIO11 为 UART0_TX |
 | 外部调试串口 | `UART2_TX`、`UART2_RX` | UART2 接到 P41/TX、P40/RX；可通过 UART0/CH340 的系统 CLI 控制 |
-| SWD/JTAG 调试 | `T_SWCLK`、`T_SWDIO`、`T_RST`、`T_SWO` | 调试接口 |
+| SWD 调试 | `T_SWCLK`/P9、`T_SWDIO`/P8、`T_RST`/P0、`T_SWO`/P1 | BK7258 作为外部 MCU 探针；BK7258 自身调试口 MCLK/MDIO 不同于此接口 |
 | 复位 | `RST`、`MRST` | 模组复位网络 |
 | 显示屏 | `TFT_*`、FPC | 包含 DC、SCL、CS、RST、SDA、BL 等信号 |
 | TF 卡 | `SD_CLK`、`SD_CMD`、`SD_D0` 到 `SD_D3`、`SD_CD` | 1-bit/4-bit SDIO 接口及卡检测 |
-| I2C | `I2C1_SCL`、`I2C1_SDA` | GPIO0 为 SCL，GPIO1 为 SDA |
+| I2C | `I2C1_SCL`、`I2C1_SDA` | GPIO42 为 SCL，GPIO43 为 SDA |
 | CAN | `CAN_TX`、`CAN_RX`、`CAN_STBY`、`CANH`、`CANL` | XL65HVD231DR 收发器 |
 | 电池 | `VBAT`、`BAT_AD`、`VBAT` 供电接插件 | 电池充电与电池电压检测 |
 | 温度检测 | `TEMP` | 外部热敏网络 |
@@ -86,10 +88,14 @@ SWD、CAN、TF 卡、LCD、I2C、音频、电池检测等功能目前处于硬�
 
 | GPIO | AP 功能 | CP 功能 |
 |---|---|---|
-| P0 | I2C1 SCL | UART1 TXD |
-| P1 | I2C1 SDA | UART1 RXD |
+| P0 | SWD 目标 nRESET | UART1 TXD |
+| P1 | SWO 输入 | UART1 RXD |
+| P8 | SWDIO | 未配置 |
+| P9 | SWCLK | 未配置 |
 | P2/P3/P4 | SDIO 主机 CLK/CMD/DATA0 | 未配置 |
 | P10/P11 | UART0 RXD/TXD | UART0 RXD/TXD |
+| P13 | USB 数据开关 `USB_S`（高=BK7258，低=CH340） | 未配置 |
+| P42/P43 | I2C1 SCL/SDA | I2C1 SCL/SDA |
 | P40/P41 | UART2 RXD/TXD | UART2 RXD/TXD |
 | P14-P26 等 | LCD 显示控制和数据 | 未配置 |
 | P22-P27 | 未配置 | QSPI0 时钟、片选和数据线 |

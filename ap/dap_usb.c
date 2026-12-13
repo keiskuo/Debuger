@@ -1,0 +1,354 @@
+#include "cmsis_dap.h"
+#include "swd_probe.h"
+
+#include <components/log.h>
+#include <components/usb.h>
+#include <components/usb_types.h>
+#include <components/cherryusb/usbd_core.h>
+#include <components/cherryusb/usb_hid.h>
+#include <common/bk_kernel_err.h>
+#include <driver/gpio.h>
+#include <os/os.h>
+
+#include "gpio_driver.h"
+
+#define TAG "cmsis_dap"
+
+#define DAP_USB_IN_EP 0x81
+#define DAP_USB_OUT_EP 0x02
+#define DAP_USB_PACKET_SIZE CMSIS_DAP_PACKET_SIZE
+#define DAP_USB_CONFIG_DESC_SIZE (9 + 9 + 9 + 7 + 7)
+#define DAP_USB_VID 0xffff
+#define DAP_USB_PID 0x7258
+#define DAP_USB_MAX_POWER 250
+#define DAP_USB_LANGID 1033
+#define DAP_WORKER_STACK_SIZE 4096
+
+#define USB_SWITCH_GPIO GPIO_13
+
+typedef struct {
+    uint8_t data[DAP_USB_PACKET_SIZE];
+    uint32_t length;
+} dap_usb_packet_t;
+
+static beken_thread_t s_dap_worker_thread;
+static beken_semaphore_t s_dap_work_semaphore;
+static beken_semaphore_t s_dap_tx_semaphore;
+static struct usbd_interface s_dap_interface;
+
+static uint8_t s_dap_out_buffer[DAP_USB_PACKET_SIZE];
+static volatile uint32_t s_dap_out_length;
+static volatile bool s_dap_packet_ready;
+static volatile bool s_dap_usb_configured;
+static volatile bool s_dap_out_armed;
+static volatile bk_err_t s_dap_callback_error;
+static uint8_t s_dap_hid_idle_duration;
+static uint8_t s_dap_hid_protocol = 1;
+
+static const uint8_t s_dap_report_descriptor[] = {
+    0x06, 0x00, 0xff,
+    0x09, 0x01,
+    0xa1, 0x01,
+    0x09, 0x01,
+    0x15, 0x00,
+    0x26, 0xff, 0x00,
+    0x95, 0x40,
+    0x75, 0x08,
+    0x81, 0x02,
+    0x09, 0x01,
+    0x15, 0x00,
+    0x26, 0xff, 0x00,
+    0x95, 0x40,
+    0x75, 0x08,
+    0x91, 0x02,
+    0xc0,
+};
+
+static const uint8_t s_dap_usb_descriptor[] = {
+    USB_DEVICE_DESCRIPTOR_INIT(USB_2_0, 0x00, 0x00, 0x00,
+                               DAP_USB_VID, DAP_USB_PID, 0x0100, 0x01),
+    USB_CONFIG_DESCRIPTOR_INIT(DAP_USB_CONFIG_DESC_SIZE, 0x01, 0x01,
+                               USB_CONFIG_BUS_POWERED, DAP_USB_MAX_POWER),
+    0x09,
+    USB_DESCRIPTOR_TYPE_INTERFACE,
+    0x00,
+    0x00,
+    0x02,
+    0x03,
+    0x00,
+    0x00,
+    0x00,
+    0x09,
+    HID_DESCRIPTOR_TYPE_HID,
+    0x11,
+    0x01,
+    0x00,
+    0x01,
+    0x22,
+    sizeof(s_dap_report_descriptor),
+    0x00,
+    0x07,
+    USB_DESCRIPTOR_TYPE_ENDPOINT,
+    DAP_USB_IN_EP,
+    0x03,
+    WBVAL(DAP_USB_PACKET_SIZE),
+    0x01,
+    0x07,
+    USB_DESCRIPTOR_TYPE_ENDPOINT,
+    DAP_USB_OUT_EP,
+    0x03,
+    WBVAL(DAP_USB_PACKET_SIZE),
+    0x01,
+    USB_LANGID_INIT(DAP_USB_LANGID),
+    0x1a, USB_DESCRIPTOR_TYPE_STRING,
+    'P', 0x00, 'r', 0x00, 'a', 0x00, 'c', 0x00, 't', 0x00, 'i', 0x00,
+    'c', 0x00, 'a', 0x00, 'l', 0x00, ' ', 0x00, 'P', 0x00, 'I', 0x00,
+    0x22, USB_DESCRIPTOR_TYPE_STRING,
+    'B', 0x00, 'K', 0x00, '7', 0x00, '2', 0x00, '5', 0x00, '8', 0x00,
+    ' ', 0x00, 'C', 0x00, 'M', 0x00, 'S', 0x00, 'I', 0x00, 'S', 0x00,
+    '-', 0x00, 'D', 0x00, 'A', 0x00, 'P', 0x00,
+    0x18, USB_DESCRIPTOR_TYPE_STRING,
+    'B', 0x00, 'K', 0x00, '7', 0x00, '2', 0x00, '5', 0x00, '8', 0x00,
+    '-', 0x00, '0', 0x00, '0', 0x00, '0', 0x00, '1', 0x00,
+    0x00,
+};
+
+static struct usbd_endpoint s_dap_out_endpoint;
+static struct usbd_endpoint s_dap_in_endpoint;
+
+static int dap_hid_class_request(struct usb_setup_packet *setup,
+                                 uint8_t **data, uint32_t *length)
+{
+    switch (setup->bRequest) {
+    case HID_REQUEST_GET_REPORT:
+        if (*data == NULL || *length == 0) {
+            return -1;
+        }
+        (*data)[0] = 0;
+        *length = 1;
+        return 0;
+    case HID_REQUEST_GET_IDLE:
+        if (*data == NULL || *length == 0) {
+            return -1;
+        }
+        (*data)[0] = s_dap_hid_idle_duration;
+        *length = 1;
+        return 0;
+    case HID_REQUEST_GET_PROTOCOL:
+        if (*data == NULL || *length == 0) {
+            return -1;
+        }
+        (*data)[0] = s_dap_hid_protocol;
+        *length = 1;
+        return 0;
+    case HID_REQUEST_SET_REPORT:
+        return 0;
+    case HID_REQUEST_SET_IDLE:
+        s_dap_hid_idle_duration = HI_BYTE(setup->wValue);
+        return 0;
+    case HID_REQUEST_SET_PROTOCOL:
+        s_dap_hid_protocol = LO_BYTE(setup->wValue);
+        return 0;
+    default:
+        return -1;
+    }
+}
+
+static void dap_usb_out_callback(uint8_t ep, uint32_t nbytes)
+{
+    (void)ep;
+    if (nbytes > DAP_USB_PACKET_SIZE) {
+        nbytes = DAP_USB_PACKET_SIZE;
+    }
+    s_dap_out_length = nbytes;
+    s_dap_packet_ready = true;
+    s_dap_out_armed = false;
+
+    if (rtos_set_semaphore(&s_dap_work_semaphore) != BK_OK) {
+        s_dap_callback_error = BK_FAIL;
+    }
+}
+
+static void dap_usb_in_callback(uint8_t ep, uint32_t nbytes)
+{
+    (void)ep;
+    (void)nbytes;
+    if (rtos_set_semaphore(&s_dap_tx_semaphore) != BK_OK) {
+        s_dap_callback_error = BK_FAIL;
+    }
+}
+
+static void dap_usb_notify(uint8_t event, void *arg)
+{
+    (void)arg;
+    if (event == USBD_EVENT_CONFIGURED) {
+        s_dap_usb_configured = true;
+        s_dap_out_armed = false;
+        (void)rtos_set_semaphore(&s_dap_work_semaphore);
+    } else if (event == USBD_EVENT_RESET ||
+               event == USBD_EVENT_DISCONNECTED) {
+        s_dap_usb_configured = false;
+        s_dap_out_armed = false;
+        s_dap_packet_ready = false;
+    }
+}
+
+static void dap_usb_arm_out_endpoint(void)
+{
+    if (!s_dap_usb_configured || s_dap_out_armed) {
+        return;
+    }
+
+    int result = usbd_ep_start_read(DAP_USB_OUT_EP, s_dap_out_buffer,
+                                    DAP_USB_PACKET_SIZE);
+    if (result == 0) {
+        s_dap_out_armed = true;
+    } else {
+        BK_LOGE(TAG, "Unable to arm CMSIS-DAP OUT endpoint: %d\r\n", result);
+    }
+}
+
+static void dap_worker_thread(beken_thread_arg_t arg)
+{
+    (void)arg;
+
+    for (;;) {
+        bk_err_t wait_result = rtos_get_semaphore(&s_dap_work_semaphore, 100);
+        if (wait_result != BK_OK && wait_result != kTimeoutErr) {
+            BK_LOGE(TAG, "CMSIS-DAP worker wait failed: %d\r\n", wait_result);
+            continue;
+        }
+
+        if (s_dap_callback_error != BK_OK) {
+            BK_LOGE(TAG, "CMSIS-DAP endpoint callback failed: %d\r\n",
+                    s_dap_callback_error);
+            s_dap_callback_error = BK_OK;
+        }
+
+        if (s_dap_packet_ready) {
+            dap_usb_packet_t packet = {0};
+            uint8_t response[DAP_USB_PACKET_SIZE] = {0};
+            packet.length = s_dap_out_length;
+            memcpy(packet.data, s_dap_out_buffer, packet.length);
+            s_dap_packet_ready = false;
+
+            cmsis_dap_process_packet(packet.data, packet.length, response);
+            if (s_dap_usb_configured) {
+                int result = usbd_ep_start_write(DAP_USB_IN_EP, response,
+                                                 DAP_USB_PACKET_SIZE);
+                if (result != 0) {
+                    BK_LOGE(TAG, "CMSIS-DAP response send failed: %d\r\n",
+                            result);
+                } else {
+                    result = rtos_get_semaphore(&s_dap_tx_semaphore, 2000);
+                    if (result != BK_OK) {
+                        BK_LOGE(TAG, "CMSIS-DAP response timed out: %d\r\n",
+                                result);
+                    }
+                }
+            }
+        }
+
+        dap_usb_arm_out_endpoint();
+    }
+}
+
+static bk_err_t dap_usb_select_device_path(void)
+{
+    bk_err_t result = gpio_dev_unmap(USB_SWITCH_GPIO);
+    if (result != BK_OK) {
+        return result;
+    }
+
+    const gpio_config_t config = {
+        .io_mode = GPIO_OUTPUT_ENABLE,
+        .pull_mode = GPIO_PULL_DISABLE,
+        .func_mode = GPIO_SECOND_FUNC_DISABLE,
+    };
+
+    result = bk_gpio_set_config(USB_SWITCH_GPIO, &config);
+    if (result == BK_OK) {
+        result = bk_gpio_set_output_high(USB_SWITCH_GPIO);
+    }
+    return result;
+}
+
+static bk_err_t dap_usb_select_ch340_path(void)
+{
+    return bk_gpio_set_output_low(USB_SWITCH_GPIO);
+}
+
+bk_err_t cmsis_dap_init(void)
+{
+    bk_err_t result = swd_probe_init();
+    if (result != BK_OK) {
+        BK_LOGE(TAG, "SWD GPIO initialization failed: %d\r\n", result);
+        return result;
+    }
+
+    result = rtos_init_semaphore_ex(&s_dap_work_semaphore, 1, 0);
+    if (result != BK_OK) {
+        BK_LOGE(TAG, "CMSIS-DAP work semaphore initialization failed: %d\r\n",
+                result);
+        return result;
+    }
+
+    result = rtos_init_semaphore_ex(&s_dap_tx_semaphore, 1, 0);
+    if (result != BK_OK) {
+        BK_LOGE(TAG, "CMSIS-DAP TX semaphore initialization failed: %d\r\n",
+                result);
+        rtos_deinit_semaphore(&s_dap_work_semaphore);
+        return result;
+    }
+
+    result = rtos_create_thread(&s_dap_worker_thread,
+                                BEKEN_APPLICATION_PRIORITY,
+                                "cmsis_dap",
+                                dap_worker_thread,
+                                DAP_WORKER_STACK_SIZE,
+                                NULL);
+    if (result != BK_OK) {
+        BK_LOGE(TAG, "CMSIS-DAP worker creation failed: %d\r\n", result);
+        rtos_deinit_semaphore(&s_dap_tx_semaphore);
+        rtos_deinit_semaphore(&s_dap_work_semaphore);
+        return result;
+    }
+
+    usbd_desc_register(s_dap_usb_descriptor);
+    s_dap_interface.class_interface_handler = dap_hid_class_request;
+    s_dap_interface.class_endpoint_handler = NULL;
+    s_dap_interface.vendor_handler = NULL;
+    s_dap_interface.notify_handler = NULL;
+    s_dap_interface.hid_report_descriptor = s_dap_report_descriptor;
+    s_dap_interface.hid_report_descriptor_len =
+        sizeof(s_dap_report_descriptor);
+    usbd_add_interface(&s_dap_interface);
+    s_dap_interface.notify_handler = dap_usb_notify;
+
+    s_dap_out_endpoint.ep_cb = dap_usb_out_callback;
+    s_dap_out_endpoint.ep_addr = DAP_USB_OUT_EP;
+    usbd_add_endpoint(&s_dap_out_endpoint);
+
+    s_dap_in_endpoint.ep_cb = dap_usb_in_callback;
+    s_dap_in_endpoint.ep_addr = DAP_USB_IN_EP;
+    usbd_add_endpoint(&s_dap_in_endpoint);
+
+    result = dap_usb_select_device_path();
+    if (result != BK_OK) {
+        BK_LOGE(TAG, "USB switch selection failed: %d\r\n", result);
+        return result;
+    }
+
+    result = bk_usb_open(USB_DEVICE_MODE);
+    if (result != BK_OK) {
+        BK_LOGE(TAG, "USB Device initialization failed: %d\r\n", result);
+        bk_err_t switch_result = dap_usb_select_ch340_path();
+        if (switch_result != BK_OK) {
+            BK_LOGE(TAG, "USB switch fallback failed: %d\r\n", switch_result);
+        }
+        return result;
+    }
+
+    BK_LOGI(TAG, "CMSIS-DAP HID ready; SWDIO=P8, SWCLK=P9, nRESET=P0, SWO=P1\r\n");
+    return BK_OK;
+}

@@ -6,6 +6,7 @@
 
 void power_manager_init(void);
 bk_err_t target_uart_init(void);
+bk_err_t cmsis_dap_init(void);
 
 void bk_module_init(void)
 {
@@ -31,6 +32,11 @@ int main(void)
     bk_err_t result = target_uart_init();
     if (result != BK_OK) {
         BK_LOGE(TAG, "Target UART initialization failed: %d\r\n", result);
+    }
+
+    result = cmsis_dap_init();
+    if (result != BK_OK) {
+        BK_LOGE(TAG, "CMSIS-DAP initialization failed: %d\r\n", result);
     }
 
     BK_LOGI(TAG, "READY: Hello Practical PI BK7258\r\n");

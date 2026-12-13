@@ -3,6 +3,9 @@ set(srcs
     ap_main.c
     power_manager.c
     target_uart.c
+    swd_probe.c
+    cmsis_dap.c
+    dap_usb.c
 )
 
 armino_component_register(
