@@ -7,7 +7,10 @@
 
 #include "arch_delay.h"
 #include "swd_probe.h"
+#include "swo_capture.h"
 
+#define DAP_OK 0x00
+#define DAP_ERROR 0xff
 #define DAP_INFO 0x00
 #define DAP_HOST_STATUS 0x01
 #define DAP_CONNECT 0x02
@@ -22,6 +25,12 @@
 #define DAP_SWJ_CLOCK 0x11
 #define DAP_SWJ_SEQUENCE 0x12
 #define DAP_SWD_CONFIGURE 0x13
+#define DAP_SWO_TRANSPORT 0x17
+#define DAP_SWO_MODE 0x18
+#define DAP_SWO_BAUDRATE 0x19
+#define DAP_SWO_CONTROL 0x1a
+#define DAP_SWO_STATUS 0x1b
+#define DAP_SWO_DATA 0x1c
 
 #define DAP_TRANSFER_OK 0x01
 #define DAP_TRANSFER_WAIT 0x02
@@ -31,6 +40,8 @@
 static bool s_connected;
 static uint8_t s_idle_cycles;
 static uint16_t s_wait_retry = 100;
+static uint8_t s_swo_transport;
+static uint8_t s_swo_mode;
 
 static uint16_t dap_read_u16(const uint8_t *data)
 {
@@ -110,9 +121,13 @@ static void dap_info(const uint8_t *request, size_t request_length,
     static const char product[] = "BK7258 CMSIS-DAP";
     static const char serial[] = "BK7258-0001";
     static const char version[] = "1.0";
-    static const uint8_t capabilities = 0x01;
     static const uint8_t packet_count = 1;
     static const uint8_t packet_size[2] = {CMSIS_DAP_PACKET_SIZE, 0};
+
+    uint8_t capabilities = 0x01;
+    if (swo_capture_is_available()) {
+        capabilities |= 1U << 2;
+    }
 
     const uint8_t *value = NULL;
     uint8_t length = 0;
@@ -302,14 +317,16 @@ void cmsis_dap_process_packet(const uint8_t *request, size_t request_length,
     case DAP_DISCONNECT:
         s_connected = false;
         response[0] = DAP_DISCONNECT;
-        response[1] = 0;
+        response[1] = swo_capture_stop() == BK_OK ? DAP_OK : DAP_ERROR;
+        s_swo_transport = 0;
+        s_swo_mode = 0;
         break;
 
     case DAP_TRANSFER_CONFIGURE:
         response[0] = DAP_TRANSFER_CONFIGURE;
-        response[1] = 0;
+        response[1] = DAP_OK;
         if (request_length < 6) {
-            response[1] = 1;
+            response[1] = DAP_ERROR;
             break;
         }
         s_idle_cycles = request[1];
@@ -326,33 +343,30 @@ void cmsis_dap_process_packet(const uint8_t *request, size_t request_length,
 
     case DAP_WRITE_ABORT:
         response[0] = DAP_WRITE_ABORT;
-        response[1] = 1;
+        response[1] = DAP_ERROR;
         if (request_length >= 6 && request[1] == 0 && s_connected) {
             uint8_t status = DAP_TRANSFER_ERROR;
             uint32_t abort_data = dap_read_u32(&request[2]);
             if (dap_transfer_with_retry(0, abort_data, NULL, &status) == BK_OK &&
                 status == DAP_TRANSFER_OK) {
-                response[1] = 0;
+                response[1] = DAP_OK;
             }
         }
         break;
 
     case DAP_DELAY:
         response[0] = DAP_DELAY;
-        response[1] = 1;
+        response[1] = DAP_ERROR;
         if (request_length >= 3 &&
             rtos_delay_milliseconds(dap_read_u16(&request[1])) == BK_OK) {
-            response[1] = 0;
+            response[1] = DAP_OK;
         }
         break;
 
     case DAP_RESET_TARGET:
         response[0] = DAP_RESET_TARGET;
-        response[1] = 0;
         response[2] = swd_probe_reset_target() == BK_OK ? 1 : 0;
-        if (response[2] == 0) {
-            response[1] = 1;
-        }
+        response[1] = response[2] != 0 ? DAP_OK : DAP_ERROR;
         break;
 
     case DAP_SWJ_PINS:
@@ -378,33 +392,119 @@ void cmsis_dap_process_packet(const uint8_t *request, size_t request_length,
         response[0] = DAP_SWJ_CLOCK;
         response[1] = request_length >= 5 &&
                               swd_probe_set_clock(dap_read_u32(&request[1])) == BK_OK
-                          ? 0
-                          : 1;
+                          ? DAP_OK
+                          : DAP_ERROR;
         break;
 
     case DAP_SWJ_SEQUENCE:
         response[0] = DAP_SWJ_SEQUENCE;
-        response[1] = 1;
+        response[1] = DAP_ERROR;
         if (request_length >= 2) {
             uint16_t bit_count = request[1] == 0 ? 256 : request[1];
             size_t byte_count = (bit_count + 7) / 8;
             if (request_length >= 2 + byte_count &&
                 swd_probe_sequence(&request[2], bit_count) == BK_OK) {
-                response[1] = 0;
+                response[1] = DAP_OK;
             }
         }
         break;
 
     case DAP_SWD_CONFIGURE:
         response[0] = DAP_SWD_CONFIGURE;
-        response[1] = 1;
+        response[1] = DAP_ERROR;
         if (request_length >= 2 && (request[1] & 0xf8U) == 0) {
             uint8_t turnaround_cycles = (request[1] & 0x03U) + 1U;
             bool data_phase = (request[1] & 0x04U) != 0;
             if (swd_probe_set_turnaround(turnaround_cycles) == BK_OK &&
                 swd_probe_set_data_phase(data_phase) == BK_OK) {
-                response[1] = 0;
+                response[1] = DAP_OK;
             }
+        }
+        break;
+
+    case DAP_SWO_TRANSPORT:
+        response[0] = DAP_SWO_TRANSPORT;
+        response[1] = DAP_ERROR;
+        if (request_length >= 2) {
+            if (request[1] == 0) {
+                if (!swo_capture_is_available() ||
+                    swo_capture_stop() == BK_OK) {
+                    s_swo_transport = 0;
+                    response[1] = DAP_OK;
+                }
+            } else if (request[1] == 1 && swo_capture_is_available()) {
+                s_swo_transport = 1;
+                response[1] = DAP_OK;
+            }
+        }
+        break;
+
+    case DAP_SWO_MODE:
+        response[0] = DAP_SWO_MODE;
+        response[1] = DAP_ERROR;
+        if (request_length >= 2) {
+            if (request[1] == 0) {
+                if (!swo_capture_is_available() ||
+                    swo_capture_stop() == BK_OK) {
+                    s_swo_mode = 0;
+                    response[1] = DAP_OK;
+                }
+            } else if (request[1] == 1 && swo_capture_is_available()) {
+                s_swo_mode = 1;
+                response[1] = DAP_OK;
+            }
+        }
+        break;
+
+    case DAP_SWO_BAUDRATE:
+        response[0] = DAP_SWO_BAUDRATE;
+        if (request_length >= 5) {
+            uint32_t actual_baudrate = 0;
+            if (swo_capture_set_baudrate(dap_read_u32(&request[1]),
+                                         &actual_baudrate) == BK_OK) {
+                dap_write_u32(&response[1], actual_baudrate);
+            }
+        }
+        break;
+
+    case DAP_SWO_CONTROL:
+        response[0] = DAP_SWO_CONTROL;
+        response[1] = DAP_ERROR;
+        if (request_length >= 2) {
+            if (request[1] == 0) {
+                response[1] = swo_capture_stop() == BK_OK ? DAP_OK : DAP_ERROR;
+            } else if (request[1] == 1 && s_swo_transport == 1 &&
+                       s_swo_mode == 1) {
+                response[1] = swo_capture_start() == BK_OK ? DAP_OK : DAP_ERROR;
+            }
+        }
+        break;
+
+    case DAP_SWO_STATUS:
+        response[0] = DAP_SWO_STATUS;
+        dap_write_u32(&response[2], swo_capture_buffer_count());
+        response[1] = swo_capture_status();
+        break;
+
+    case DAP_SWO_DATA:
+        response[0] = DAP_SWO_DATA;
+        response[1] = swo_capture_status();
+        if (request_length >= 3 && s_swo_transport == 1) {
+            uint16_t requested = dap_read_u16(&request[1]);
+            uint16_t max_length = CMSIS_DAP_PACKET_SIZE - 4;
+            if (requested > max_length) {
+                requested = max_length;
+            }
+            uint16_t read_length = 0;
+            if (swo_capture_read(&response[4], requested, &read_length) !=
+                BK_OK) {
+                response[1] |= 1U << 6;
+            }
+            response[1] |= swo_capture_status();
+            response[2] = (uint8_t)read_length;
+            response[3] = (uint8_t)(read_length >> 8);
+        } else {
+            response[1] |= 1U << 6;
         }
         break;
 

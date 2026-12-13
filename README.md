@@ -17,12 +17,12 @@
 - CP 核初始化并注册 CP 用户入口。
 - CP 启动时打开 APP 的 CP1 电源模块。
 - UART0/CH340 用作升级与系统 CLI 调试控制台；UART2 外部调试串口默认配置为 115200 8N1，并提供命令用于调整波特率、发送和读取十六进制数据。
-- SWD 探针使用 P8/SWDIO、P9/SWCLK、P0/nRESET 和 P1/SWO；USB Device HID 提供 CMSIS-DAP v1 基础 SWD 传输、复位和时钟配置。SWO 数据流尚未实现。
+- SWD 探针使用 P8/SWDIO、P9/SWCLK、P0/nRESET 和 P1/SWO；USB Device HID 提供 CMSIS-DAP v1 基础 SWD 命令和 UART 模式 SWO 采集，SWO 接收仅在内部使用 UART1，不作为外部串口。
 - P13 控制 USB 数据开关：固件启动后拉高以连接 BK7258 USB Device；低电平连接 CH340。两种功能共用 USB-C 数据线，不能同时枚举。
 - 已配置 BK7258 双核分区、外设 GPIO 和 8 MB PSRAM。
 - 已通过 `make bk7258` 完成完整固件打包。
 
-CAN、TF 卡、LCD、I2C、音频、电池检测等功能目前处于硬件预留或待固件开发状态。电源、UART2 及 CMSIS-DAP 固件均已通过完整固件编译；SWD 目标通信、USB 枚举、按键开关机及 UART2 实际收发仍需在板上验证。USB 描述符中的 VID/PID 目前为开发占位值，量产前需替换为已分配的标识。
+CAN、TF 卡、LCD、I2C、音频、电池检测等功能目前处于硬件预留或待固件开发状态。电源、UART2 及 CMSIS-DAP/SWO 固件均已通过完整固件编译；SWD 目标通信、USB 枚举、SWO 采集、按键开关机及 UART2 实际收发仍需在板上验证。USB 描述符中的 VID/PID 目前为开发占位值，量产前需替换为已分配的标识。
 
 ## 产品定位
 
@@ -88,8 +88,8 @@ CAN、TF 卡、LCD、I2C、音频、电池检测等功能目前处于硬件预�
 
 | GPIO | AP 功能 | CP 功能 |
 |---|---|---|
-| P0 | SWD 目标 nRESET | UART1 TXD |
-| P1 | SWO 输入 | UART1 RXD |
+| P0 | SWD 目标 nRESET | 未配置 |
+| P1 | SWO 输入（采集时由内部 UART1_RX 接收） | 未配置 |
 | P8 | SWDIO | 未配置 |
 | P9 | SWCLK | 未配置 |
 | P2/P3/P4 | SDIO 主机 CLK/CMD/DATA0 | 未配置 |

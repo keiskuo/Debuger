@@ -11,6 +11,7 @@
 #include <os/os.h>
 
 #include "gpio_driver.h"
+#include "swo_capture.h"
 
 #define TAG "cmsis_dap"
 
@@ -225,6 +226,13 @@ static void dap_worker_thread(beken_thread_arg_t arg)
             s_dap_callback_error = BK_OK;
         }
 
+        if (!s_dap_usb_configured && swo_capture_is_active()) {
+            bk_err_t stop_result = swo_capture_stop();
+            if (stop_result != BK_OK) {
+                BK_LOGE(TAG, "SWO capture stop failed: %d\r\n", stop_result);
+            }
+        }
+
         if (s_dap_packet_ready) {
             dap_usb_packet_t packet = {0};
             uint8_t response[DAP_USB_PACKET_SIZE] = {0};
@@ -284,6 +292,11 @@ bk_err_t cmsis_dap_init(void)
     if (result != BK_OK) {
         BK_LOGE(TAG, "SWD GPIO initialization failed: %d\r\n", result);
         return result;
+    }
+
+    result = swo_capture_init();
+    if (result != BK_OK) {
+        BK_LOGW(TAG, "CMSIS-DAP SWO unavailable: %d\r\n", result);
     }
 
     result = rtos_init_semaphore_ex(&s_dap_work_semaphore, 1, 0);

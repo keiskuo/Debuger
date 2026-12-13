@@ -6,6 +6,7 @@ set(srcs
     swd_probe.c
     cmsis_dap.c
     dap_usb.c
+    swo_capture.c
 )
 
 armino_component_register(
