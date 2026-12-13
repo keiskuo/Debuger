@@ -1572,7 +1572,10 @@ CONFIG_SPINLOCK_STATIC_CNT=128
 #
 # CAN
 #
-# CONFIG_CAN is not set
+CONFIG_CAN=y
+# CONFIG_CAN_PM_CB_SUPPORT is not set
+# CONFIG_CAN_TEST is not set
+# CONFIG_CAN_DEMO is not set
 # end of CAN
 # end of Driver
 

@@ -6,7 +6,7 @@
 
 ## 当前状态
 
-当前仓库已包含基础电源控制、UART2 调试命令和 CMSIS-DAP HID/SWD 探针；其他板载外设仍待开发：
+当前仓库已包含基础电源控制、UART2 调试命令、CMSIS-DAP HID/SWD/SWO 探针和 CAN 收发命令；其他板载外设仍待开发：
 
 - 开机按键连续按住 5 秒后，AP 核通过 P35/GPIO35 拉高 `PWR_EN` 保持系统供电；未达到时限则不拉高保持信号，硬件电源链路自然关断。
 - 原理图中的 SW2 按下时将 `SYS_VIN` 接到 DC-DC 的 `EN`，先启动系统；同时经 Q3 拉低 `KEY_IN`。BK7258 检测到长按后，通过 D2 将 P35/GPIO35 的高电平送到 DC-DC `EN`，接管电源保持。
@@ -18,11 +18,13 @@
 - CP 启动时打开 APP 的 CP1 电源模块。
 - UART0/CH340 用作升级与系统 CLI 调试控制台；UART2 外部调试串口默认配置为 115200 8N1，并提供命令用于调整波特率、发送和读取十六进制数据。
 - SWD 探针使用 P8/SWDIO、P9/SWCLK、P0/nRESET 和 P1/SWO；USB Device HID 提供 CMSIS-DAP v1 基础 SWD 命令和 UART 模式 SWO 采集，SWO 接收仅在内部使用 UART1，不作为外部串口。
+- CAN 控制器使用 P44/CAN_TX、P45/CAN_RX 和 P46/CAN_STBY，默认 1 Mbps，支持 UART0 CLI 设置速率、发送标准 CAN 2.0 数据帧和读取接收帧。
+- P44-P46 同时复用作 LCD 的 B6/B5/B4 信号；当前由 CAN 占用，启用 LCD 前需实现外设切换，不能同时使用这组引脚。
 - P13 控制 USB 数据开关：固件启动后拉高以连接 BK7258 USB Device；低电平连接 CH340。两种功能共用 USB-C 数据线，不能同时枚举。
 - 已配置 BK7258 双核分区、外设 GPIO 和 8 MB PSRAM。
 - 已通过 `make bk7258` 完成完整固件打包。
 
-CAN、TF 卡、LCD、I2C、音频、电池检测等功能目前处于硬件预留或待固件开发状态。电源、UART2 及 CMSIS-DAP/SWO 固件均已通过完整固件编译；SWD 目标通信、USB 枚举、SWO 采集、按键开关机及 UART2 实际收发仍需在板上验证。USB 描述符中的 VID/PID 目前为开发占位值，量产前需替换为已分配的标识。
+TF 卡、LCD、I2C、音频、电池检测等功能目前处于硬件预留或待固件开发状态。电源、UART2、CMSIS-DAP/SWO 和 CAN 固件均已通过完整固件编译；SWD 目标通信、USB 枚举、SWO 采集、CAN 总线通信、按键开关机及 UART2 实际收发仍需在板上验证。USB 描述符中的 VID/PID 目前为开发占位值，量产前需替换为已分配的标识。
 
 ## 产品定位
 
@@ -97,6 +99,7 @@ CAN、TF 卡、LCD、I2C、音频、电池检测等功能目前处于硬件预�
 | P13 | USB 数据开关 `USB_S`（高=BK7258，低=CH340） | 未配置 |
 | P42/P43 | I2C1 SCL/SDA | I2C1 SCL/SDA |
 | P40/P41 | UART2 RXD/TXD | UART2 RXD/TXD |
+| P44/P45/P46 | CAN TX/RX/STBY（与 LCD B6/B5/B4 复用） | 未配置 |
 | P14-P26 等 | LCD 显示控制和数据 | 未配置 |
 | P22-P27 | 未配置 | QSPI0 时钟、片选和数据线 |
 
@@ -114,6 +117,19 @@ target_uart read 1000
 ```
 
 `send` 接收无空格的十六进制字节串（最多 48 字节）；`read` 等待指定毫秒数（默认 1000，最大 60000），并以十六进制输出最多 32 字节。UART2 的 TX/RX 接到扩展排针 U6，默认 115200 8N1。
+
+### CAN 调试命令
+
+通过 UART0/CH340 进入系统 CLI：
+
+```text
+can status
+can bitrate 500k
+can send 0x123 11223344
+can read 1000
+```
+
+发送命令使用标准 11 位 ID（十进制，或 `0x` 前缀十六进制），数据为无空格十六进制（最多 8 字节）；用 `-` 发送零长度帧。接收命令读取一帧，超时范围为 1–60000 ms。CAN 速率可设为 125k、250k、500k、800k 或 1m；目标总线节点必须配置为相同速率。
 
 ## 构建环境
 
