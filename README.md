@@ -6,7 +6,7 @@
 
 ## 当前状态
 
-当前仓库已包含基础电源控制，其余板载外设仍待开发：
+当前仓库已包含基础电源控制和 UART2 调试命令；其他板载外设仍待开发：
 
 - 开机按键连续按住 5 秒后，AP 核通过 P35/GPIO35 拉高 `PWR_EN` 保持系统供电；未达到时限则不拉高保持信号，硬件电源链路自然关断。
 - 原理图中的 SW2 按下时将 `SYS_VIN` 接到 DC-DC 的 `EN`，先启动系统；同时经 Q3 拉低 `KEY_IN`。BK7258 检测到长按后，通过 D2 将 P35/GPIO35 的高电平送到 DC-DC `EN`，接管电源保持。
@@ -16,10 +16,11 @@
 - AP 核完成电源保持后初始化系统，并通过 UART 输出 `READY: Hello Practical PI BK7258`。
 - CP 核初始化并注册 CP 用户入口。
 - CP 启动时打开 APP 的 CP1 电源模块。
+- UART2 外部调试串口默认配置为 115200 8N1，可通过 UART0/CH340 CLI 调整波特率、发送和读取十六进制数据。
 - 已配置 BK7258 双核分区、外设 GPIO 和 8 MB PSRAM。
 - 已通过 `make bk7258` 完成完整固件打包。
 
-串口、SWD、CAN、TF 卡、LCD、I2C、音频、电池检测等功能目前处于硬件预留或待固件开发状态。电源控制代码已经通过固件编译；按键极性、实际长按开关机和 USB 仅充电等行为仍需在板上验证。
+SWD、CAN、TF 卡、LCD、I2C、音频、电池检测等功能目前处于硬件预留或待固件开发状态。电源和 UART2 固件均已通过完整固件编译；按键开关机及 UART2 实际收发仍需在板上验证。
 
 ## 产品定位
 
@@ -66,7 +67,7 @@
 | 主控供电 | `3V3`、`VCC`、`GND` | 模组和板载逻辑供电 |
 | USB | `USB_DP`、`USB_DN`、USB Type-C | USB 2.0 与数据切换 |
 | 串口下载/调试 | `UART0_TX`、`UART0_RX`、CH340X | GPIO10 为 UART0_RX，GPIO11 为 UART0_TX |
-| 外部调试串口 | `UART2_TX`、`UART2_RX` | 原理图预留接插件 |
+| 外部调试串口 | `UART2_TX`、`UART2_RX` | UART2 接到 P41/TX、P40/RX；可通过 UART0/CH340 的 CLI 控制 |
 | SWD/JTAG 调试 | `T_SWCLK`、`T_SWDIO`、`T_RST`、`T_SWO` | 调试接口 |
 | 复位 | `RST`、`MRST` | 模组复位网络 |
 | 显示屏 | `TFT_*`、FPC | 包含 DC、SCL、CS、RST、SDA、BL 等信号 |
@@ -89,10 +90,24 @@
 | P1 | I2C1 SDA | UART1 RXD |
 | P2/P3/P4 | SDIO 主机 CLK/CMD/DATA0 | 未配置 |
 | P10/P11 | UART0 RXD/TXD | UART0 RXD/TXD |
+| P40/P41 | UART2 RXD/TXD | UART2 RXD/TXD |
 | P14-P26 等 | LCD 显示控制和数据 | 未配置 |
 | P22-P27 | 未配置 | QSPI0 时钟、片选和数据线 |
 
 更完整的外设映射见两个 `usr_gpio_cfg.h` 文件。
+
+### UART2 调试命令
+
+通过 UART0/CH340 进入系统 CLI：
+
+```text
+target_uart status
+target_uart baud 9600
+target_uart send 48656C6C6F0D0A
+target_uart read 1000
+```
+
+`send` 接收无空格的十六进制字节串（最多 48 字节）；`read` 等待指定毫秒数（默认 1000，最大 60000），并以十六进制输出最多 32 字节。UART2 的 TX/RX 接到扩展排针 U6，默认 115200 8N1。
 
 ## 构建环境
 
