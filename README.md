@@ -16,7 +16,7 @@
 - AP 核完成电源保持后初始化系统，并通过 UART 输出 `READY: Hello Practical PI BK7258`。
 - CP 核初始化并注册 CP 用户入口。
 - CP 启动时打开 APP 的 CP1 电源模块。
-- UART2 外部调试串口默认配置为 115200 8N1，系统 CLI 中已注册命令用于调整波特率、发送和读取十六进制数据。
+- UART0/CH340 用作升级与系统 CLI 调试控制台；UART2 外部调试串口默认配置为 115200 8N1，并提供命令用于调整波特率、发送和读取十六进制数据。
 - 已配置 BK7258 双核分区、外设 GPIO 和 8 MB PSRAM。
 - 已通过 `make bk7258` 完成完整固件打包。
 
@@ -67,7 +67,7 @@ SWD、CAN、TF 卡、LCD、I2C、音频、电池检测等功能目前处于硬�
 | 主控供电 | `3V3`、`VCC`、`GND` | 模组和板载逻辑供电 |
 | USB | `USB_DP`、`USB_DN`、USB Type-C | USB 2.0 与数据切换 |
 | 串口下载/调试 | `UART0_TX`、`UART0_RX`、CH340X | GPIO10 为 UART0_RX，GPIO11 为 UART0_TX |
-| 外部调试串口 | `UART2_TX`、`UART2_RX` | UART2 接到 P41/TX、P40/RX；可通过系统 CLI 控制 |
+| 外部调试串口 | `UART2_TX`、`UART2_RX` | UART2 接到 P41/TX、P40/RX；可通过 UART0/CH340 的系统 CLI 控制 |
 | SWD/JTAG 调试 | `T_SWCLK`、`T_SWDIO`、`T_RST`、`T_SWO` | 调试接口 |
 | 复位 | `RST`、`MRST` | 模组复位网络 |
 | 显示屏 | `TFT_*`、FPC | 包含 DC、SCL、CS、RST、SDA、BL 等信号 |
@@ -98,7 +98,7 @@ SWD、CAN、TF 卡、LCD、I2C、音频、电池检测等功能目前处于硬�
 
 ### UART2 调试命令
 
-通过当前配置的系统 CLI 进入命令行（注意：目前 `CONFIG_UART_PRINT_PORT=1`，控制台不是 UART0/CH340）：
+通过 UART0/CH340 进入系统 CLI：
 
 ```text
 target_uart status
