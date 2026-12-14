@@ -13,6 +13,7 @@
 
 #include "gpio_driver.h"
 #include "can_usb_cdc.h"
+#include "dap_usb_route.h"
 #include "swo_capture.h"
 
 #define TAG "cmsis_dap"
@@ -47,6 +48,9 @@ static volatile bool s_dap_out_armed;
 static volatile bk_err_t s_dap_callback_error;
 static uint8_t s_dap_hid_idle_duration;
 static uint8_t s_dap_hid_protocol = 1;
+static bool s_usb_switch_gpio_initialized;
+static bool s_usb_device_ready;
+static bool s_usb_bk_path_selected;
 
 static const uint8_t s_dap_report_descriptor[] = {
     0x06, 0x00, 0xff,
@@ -265,29 +269,67 @@ static void dap_worker_thread(beken_thread_arg_t arg)
     }
 }
 
-static bk_err_t dap_usb_select_device_path(void)
+static bk_err_t dap_usb_configure_switch(void)
 {
-    bk_err_t result = gpio_dev_unmap(USB_SWITCH_GPIO);
-    if (result != BK_OK) {
-        return result;
+    if (!s_usb_switch_gpio_initialized) {
+        bk_err_t result = gpio_dev_unmap(USB_SWITCH_GPIO);
+        if (result != BK_OK) {
+            return result;
+        }
+
+        const gpio_config_t config = {
+            .io_mode = GPIO_OUTPUT_ENABLE,
+            .pull_mode = GPIO_PULL_DISABLE,
+            .func_mode = GPIO_SECOND_FUNC_DISABLE,
+        };
+
+        result = bk_gpio_set_config(USB_SWITCH_GPIO, &config);
+        if (result != BK_OK) {
+            return result;
+        }
+        s_usb_switch_gpio_initialized = true;
     }
 
-    const gpio_config_t config = {
-        .io_mode = GPIO_OUTPUT_ENABLE,
-        .pull_mode = GPIO_PULL_DISABLE,
-        .func_mode = GPIO_SECOND_FUNC_DISABLE,
-    };
+    return BK_OK;
+}
 
-    result = bk_gpio_set_config(USB_SWITCH_GPIO, &config);
+static bk_err_t dap_usb_select_device_path(void)
+{
+    bk_err_t result = dap_usb_configure_switch();
     if (result == BK_OK) {
         result = bk_gpio_set_output_high(USB_SWITCH_GPIO);
+    }
+    if (result == BK_OK) {
+        s_usb_bk_path_selected = true;
     }
     return result;
 }
 
 static bk_err_t dap_usb_select_ch340_path(void)
 {
-    return bk_gpio_set_output_low(USB_SWITCH_GPIO);
+    bk_err_t result = dap_usb_configure_switch();
+    if (result == BK_OK) {
+        result = bk_gpio_set_output_low(USB_SWITCH_GPIO);
+    }
+    if (result == BK_OK) {
+        s_usb_bk_path_selected = false;
+    }
+    return result;
+}
+
+bk_err_t dap_usb_set_route(bool use_bk_usb)
+{
+    if (use_bk_usb && !s_usb_device_ready) {
+        return BK_FAIL;
+    }
+
+    return use_bk_usb ? dap_usb_select_device_path()
+                      : dap_usb_select_ch340_path();
+}
+
+bool dap_usb_is_bk_usb_selected(void)
+{
+    return s_usb_bk_path_selected;
 }
 
 bk_err_t cmsis_dap_init(void)
@@ -372,6 +414,7 @@ bk_err_t cmsis_dap_init(void)
         return result;
     }
 
+    s_usb_device_ready = true;
     BK_LOGI(TAG, "USB composite ready: CMSIS-DAP HID and CAN CDC ACM\r\n");
     return BK_OK;
 }

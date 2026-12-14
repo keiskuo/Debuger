@@ -6,7 +6,7 @@
 
 ## 当前状态
 
-当前仓库已包含基础电源控制、UART2 调试命令、CMSIS-DAP HID/SWD/SWO 探针和 CAN 收发命令；其他板载外设仍待开发：
+当前仓库已包含基础电源控制、UART2 调试命令、CMSIS-DAP HID/SWD/SWO 探针、CAN 收发命令、AT24C64 EEPROM 和 ST7789 屏幕/五向按键 USB 路由菜单；其他板载外设仍待开发：
 
 - 开机按键连续按住 5 秒后，AP 核通过 P35/GPIO35 拉高 `PWR_EN` 保持系统供电；未达到时限则不拉高保持信号，硬件电源链路自然关断。
 - 原理图中的 SW2 按下时将 `SYS_VIN` 接到 DC-DC 的 `EN`，先启动系统；同时经 Q3 拉低 `KEY_IN`。BK7258 检测到长按后，通过 D2 将 P35/GPIO35 的高电平送到 DC-DC `EN`，接管电源保持。
@@ -19,13 +19,14 @@
 - UART0/CH340 用作升级与系统 CLI 调试控制台；UART2 外部调试串口默认配置为 115200 8N1，并提供命令用于调整波特率、发送和读取十六进制数据。
 - SWD 探针使用 P8/SWDIO、P9/SWCLK、P0/nRESET 和 P1/SWO；USB Device HID 提供 CMSIS-DAP v1 基础 SWD 命令和 UART 模式 SWO 采集，SWO 接收仅在内部使用 UART1，不作为外部串口。
 - AT24C64 EEPROM 使用 I2C1（P42/SCL、P43/SDA），7 位地址为 `0x50`，容量 8 KB；UART0/CH340 CLI 提供信息查询、按地址读取和写入命令。
+- ST7789 屏幕按 240×320 竖屏驱动；FPC 信号为 P14/SCL、P4/SDA、P3/DC、P7/CS、P5/RST、P6/BL。五向按键 K1–K5 为低电平有效，分别映射到 P30、P31、P27、P50、P48。
 - CAN 控制器使用 P44/CAN_TX、P45/CAN_RX 和 P46/CAN_STBY，默认 1 Mbps；BK7258 USB Device 侧提供 CDC ACM 虚拟串口，用于设置速率、发送标准 CAN 2.0 数据帧和读取接收帧。
-- P40-P46 的 UART2、I2C1、CAN 引脚同时复用作 LCD 信号；当前分别由 UART2、EEPROM I2C1 和 CAN 使用，启用 LCD 前需实现外设切换，不能同时使用这些引脚。
-- P13 控制 USB 数据开关 `USB_S`：高电平将 USB-C 的 D+/D- 接到 BK7258 原生 USB，枚举 CMSIS-DAP HID 与 CAN CDC ACM；低电平接到 CH340，提供 UART0 下载/CLI。两种路径共用同一个 USB-C 接口且互斥，因此 CAN CDC 与 UART0/CH340 不能同时通过该 USB-C 使用；后续由屏幕选择使用哪一路。UART2 接在独立的外部调试串口上，不经过 P13。
+- 屏幕菜单使用 K1/K2 或 K3/K4 选择 USB 路径，K5 应用选择：BK7258 原生 USB（CMSIS-DAP HID + CAN CDC）或 CH340（UART0 下载/CLI）。两条路径由 P13 控制并互斥。
+- 屏幕使用的 P3/P4 与当前 SDIO Host 的 CMD/DATA0 引脚复用；屏幕启用时这两脚切换为 TFT DC/SDA，不能同时使用 SDIO 卡接口。屏幕引脚不与 UART2（P40/P41）、EEPROM I2C1（P42/P43）或 CAN（P44-P46）冲突。
 - 已配置 BK7258 双核分区、外设 GPIO 和 8 MB PSRAM。
 - 已通过 `make bk7258` 完成完整固件打包。
 
-TF 卡、LCD、音频、电池检测和屏幕 USB 路径选择等功能目前处于硬件预留或待固件开发状态。电源、UART2、AT24C64 EEPROM、CMSIS-DAP/SWO 和 CAN 固件均已通过完整固件编译；SWD 目标通信、HID/CDC USB 枚举、SWO 采集、EEPROM 实际读写、CAN 总线通信、按键开关机及 UART2 实际收发仍需在板上验证。USB 描述符中的 VID/PID 目前为开发占位值，量产前需替换为已分配的标识。
+TF 卡、音频和电池检测等功能仍待固件开发；TF 卡需与屏幕共享 P3/P4 引脚时分复用。屏幕初始化、按键扫描和 USB 路由选择已加入固件并通过完整编译，但 ST7789 显示效果、按键方向、P13 实际切换、SWD 目标通信、HID/CDC USB 枚举、SWO 采集、EEPROM 实际读写、CAN 总线通信、按键开关机及 UART2 实际收发仍需上板验证。USB 描述符中的 VID/PID 目前为开发占位值，量产前需替换为已分配的标识。
 
 ## 产品定位
 
@@ -50,6 +51,7 @@ TF 卡、LCD、音频、电池检测和屏幕 USB 路径选择等功能目前处
 .
 ├── ap/                         # AP 核应用和配置
 │   ├── ap_main.c
+│   ├── screen.c                 # ST7789 屏幕与五向按键菜单
 │   └── config/bk7258_ap/
 ├── cp/                         # CP 核应用和配置
 │   ├── cp_main.c
@@ -75,7 +77,7 @@ TF 卡、LCD、音频、电池检测和屏幕 USB 路径选择等功能目前处
 | 外部调试串口 | `UART2_TX`、`UART2_RX` | UART2 接到 P41/TX、P40/RX；可通过 UART0/CH340 的系统 CLI 控制 |
 | SWD 调试 | `T_SWCLK`/P9、`T_SWDIO`/P8、`T_RST`/P0、`T_SWO`/P1 | BK7258 作为外部 MCU 探针；BK7258 自身调试口 MCLK/MDIO 不同于此接口 |
 | 复位 | `RST`、`MRST` | 模组复位网络 |
-| 显示屏 | `TFT_*`、FPC | 包含 DC、SCL、CS、RST、SDA、BL 等信号 |
+| 显示屏 | ST7789、FPC1、`TFT_*` | 240×320 SPI；P14/SCL、P4/SDA、P3/DC、P7/CS、P5/RST、P6/BL |
 | TF 卡 | `SD_CLK`、`SD_CMD`、`SD_D0` 到 `SD_D3`、`SD_CD` | 1-bit/4-bit SDIO 接口及卡检测 |
 | I2C/EEPROM | `I2C1_SCL`、`I2C1_SDA`、AT24C64 | GPIO42/43 分别为 SCL/SDA，EEPROM 地址为 `0x50` |
 | CAN | `CAN_TX`、`CAN_RX`、`CAN_STBY`、`CANH`、`CANL` | XL65HVD231DR 收发器 |
@@ -83,7 +85,7 @@ TF 卡、LCD、音频、电池检测和屏幕 USB 路径选择等功能目前处
 | 温度检测 | `TEMP` | 外部热敏网络 |
 | 音频 | 麦克风、扬声器、`AULN`、`AULP`、`SPKP`、`SPK_CTL` | 模拟音频与功放控制 |
 | 电源控制 | `PWR_EN`、`PWRGD`、`EN`、`SYS_VIN` | 系统升压、使能与供电状态 |
-| 存储与按键 | AT24C64、按键 `K1` 至 `K5`、`KEY_IN` | EEPROM、独立按键和按键输入 |
+| 存储与按键 | AT24C64、五向开关 `K1` 至 `K5`、`KEY_IN` | EEPROM、屏幕菜单按键和电源按键输入 |
 
 完整软件 GPIO 映射以 [AP GPIO 配置](ap/config/bk7258_ap/usr_gpio_cfg.h) 和 [CP GPIO 配置](cp/config/bk7258/usr_gpio_cfg.h) 为准。
 
@@ -95,16 +97,16 @@ TF 卡、LCD、音频、电池检测和屏幕 USB 路径选择等功能目前处
 | P1 | SWO 输入（采集时由内部 UART1_RX 接收） | 未配置 |
 | P8 | SWDIO | 未配置 |
 | P9 | SWCLK | 未配置 |
-| P2/P3/P4 | SDIO 主机 CLK/CMD/DATA0 | 未配置 |
 | P10/P11 | UART0 RXD/TXD | UART0 RXD/TXD |
-| P13 | USB 数据开关 `USB_S`（高=BK7258 原生 USB/CAN CDC，低=CH340/UART0；两路互斥） | 未配置 |
+| P2/P3/P4/P5/P6/P7/P14 | SDIO CLK/CMD/DATA0；P3/P4/P5/P6/P7/P14 为 TFT DC/SDA/RST/BL/CS/SCL | 屏幕运行时这些 TFT 引脚配置为 GPIO；P3/P4 不能同时用于 SDIO |
+| P13 | USB 数据开关 `USB_S`（高=BK7258 原生 USB/CAN CDC，低=CH340/UART0；由屏幕菜单切换） | 未配置 |
+| P27/P30/P31/P48/P50 | 五向按键 K3/K1/K2/K5/K4（低电平有效） | 未配置 |
 | P42/P43 | I2C1 SCL/SDA（AT24C64 EEPROM） | I2C1 SCL/SDA |
 | P40/P41 | UART2 RXD/TXD | UART2 RXD/TXD |
-| P44/P45/P46 | CAN TX/RX/STBY（与 LCD B6/B5/B4 复用） | 未配置 |
-| P14-P26 等 | LCD 显示控制和数据 | 未配置 |
+| P44/P45/P46 | CAN TX/RX/STBY | 未配置 |
 | P22-P27 | 未配置 | QSPI0 时钟、片选和数据线 |
 
-更完整的外设映射见两个 `usr_gpio_cfg.h` 文件。
+屏幕运行时会将 TFT 和按键引脚切换为 GPIO。更完整的默认外设映射见两个 `usr_gpio_cfg.h` 文件。
 
 ### UART2 调试命令
 
@@ -145,6 +147,10 @@ can read 1000
 发送命令使用标准 11 位 ID（十进制，或 `0x` 前缀十六进制），数据为无空格十六进制（最多 8 字节）；用 `-` 发送零长度帧。接收命令读取一帧，超时范围为 1–60000 ms。CAN 速率可设为 125k、250k、500k、800k 或 1m；目标总线节点必须配置为相同速率。
 
 UART0/CH340 与 CAN CDC 是同一 USB-C 接口的两种互斥路由，不能同时通过该接口使用；选择 CH340 路径时，BK7258 原生 USB 上的 CAN CDC/HID 不可用。UART2 位于独立的外部串口，不由 P13 切换。
+
+### ST7789 屏幕与五向按键
+
+屏幕启动后显示 USB 路径选择菜单。K1/K2（上/下）或 K3/K4（左/右）切换选项，K5 确认并切换 P13：`BK USB + CAN` 使用 CMSIS-DAP HID 与 CAN CDC；`CH340 UART0` 使用 UART0 下载/CLI。面板按 240×320 竖屏配置，实际屏幕方向与显示效果需上板确认。
 
 ## 构建环境
 

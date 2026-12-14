@@ -4,6 +4,7 @@
 
 #include "can_tool.h"
 #include "eeprom_tool.h"
+#include "screen.h"
 
 #define TAG "Practical PI"
 
@@ -50,6 +51,11 @@ int main(void)
     result = cmsis_dap_init();
     if (result != BK_OK) {
         BK_LOGE(TAG, "CMSIS-DAP initialization failed: %d\r\n", result);
+    }
+
+    result = screen_init();
+    if (result != BK_OK) {
+        BK_LOGE(TAG, "Screen initialization failed: %d\r\n", result);
     }
 
     BK_LOGI(TAG, "READY: Hello Practical PI BK7258\r\n");
