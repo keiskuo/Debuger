@@ -20,7 +20,7 @@
 - SWD 探针使用 P8/SWDIO、P9/SWCLK、P0/nRESET 和 P1/SWO；USB Device HID 提供 CMSIS-DAP v1 基础 SWD 命令和 UART 模式 SWO 采集，SWO 接收仅在内部使用 UART1，不作为外部串口。
 - CAN 控制器使用 P44/CAN_TX、P45/CAN_RX 和 P46/CAN_STBY，默认 1 Mbps；BK7258 USB Device 侧提供 CDC ACM 虚拟串口，用于设置速率、发送标准 CAN 2.0 数据帧和读取接收帧。
 - P44-P46 同时复用作 LCD 的 B6/B5/B4 信号；当前由 CAN 占用，启用 LCD 前需实现外设切换，不能同时使用这组引脚。
-- P13 控制 USB 数据开关：当前固件启动后拉高以连接 BK7258 USB Device，枚举 CMSIS-DAP HID 与 CAN CDC ACM；低电平连接 CH340/UART0。两种物理路径共用 USB-C 数据线，后续由屏幕选择，不能同时连接。
+- P13 控制 USB 数据开关 `USB_S`：高电平将 USB-C 的 D+/D- 接到 BK7258 原生 USB，枚举 CMSIS-DAP HID 与 CAN CDC ACM；低电平接到 CH340，提供 UART0 下载/CLI。两种路径共用同一个 USB-C 接口且互斥，因此 CAN CDC 与 UART0/CH340 不能同时通过该 USB-C 使用；后续由屏幕选择使用哪一路。UART2 接在独立的外部调试串口上，不经过 P13。
 - 已配置 BK7258 双核分区、外设 GPIO 和 8 MB PSRAM。
 - 已通过 `make bk7258` 完成完整固件打包。
 
@@ -69,7 +69,7 @@ TF 卡、LCD、I2C、音频、电池检测和屏幕 USB 路径选择等功能目
 | 功能 | 原理图网络/器件 | 说明 |
 |---|---|---|
 | 主控供电 | `3V3`、`VCC`、`GND` | 模组和板载逻辑供电 |
-| USB | `USB_DP`、`USB_DN`、USB Type-C | USB 2.0 与数据切换 |
+| USB | `USB_DP`、`USB_DN`、USB Type-C、`USB_S` | P13 在 BK7258 原生 USB 与 CH340 之间切换，共用 USB-C 数据线 |
 | 串口下载/调试 | `UART0_TX`、`UART0_RX`、CH340X | GPIO10 为 UART0_RX，GPIO11 为 UART0_TX |
 | 外部调试串口 | `UART2_TX`、`UART2_RX` | UART2 接到 P41/TX、P40/RX；可通过 UART0/CH340 的系统 CLI 控制 |
 | SWD 调试 | `T_SWCLK`/P9、`T_SWDIO`/P8、`T_RST`/P0、`T_SWO`/P1 | BK7258 作为外部 MCU 探针；BK7258 自身调试口 MCLK/MDIO 不同于此接口 |
@@ -96,7 +96,7 @@ TF 卡、LCD、I2C、音频、电池检测和屏幕 USB 路径选择等功能目
 | P9 | SWCLK | 未配置 |
 | P2/P3/P4 | SDIO 主机 CLK/CMD/DATA0 | 未配置 |
 | P10/P11 | UART0 RXD/TXD | UART0 RXD/TXD |
-| P13 | USB 数据开关 `USB_S`（高=BK7258，低=CH340） | 未配置 |
+| P13 | USB 数据开关 `USB_S`（高=BK7258 原生 USB/CAN CDC，低=CH340/UART0；两路互斥） | 未配置 |
 | P42/P43 | I2C1 SCL/SDA | I2C1 SCL/SDA |
 | P40/P41 | UART2 RXD/TXD | UART2 RXD/TXD |
 | P44/P45/P46 | CAN TX/RX/STBY（与 LCD B6/B5/B4 复用） | 未配置 |
@@ -120,7 +120,7 @@ target_uart read 1000
 
 ### USB CDC CAN 调试命令
 
-当 P13 选择 BK7258 USB Device 路径时，主机可同时使用 CMSIS-DAP HID 和 CDC ACM 虚拟串口。在 CDC 串口中逐行发送：
+当 P13 选择 BK7258 USB Device 路径时，主机可同时使用 CMSIS-DAP HID 和 CAN CDC ACM 虚拟串口。在 CDC 串口中逐行发送：
 
 ```text
 can status
@@ -130,6 +130,8 @@ can read 1000
 ```
 
 发送命令使用标准 11 位 ID（十进制，或 `0x` 前缀十六进制），数据为无空格十六进制（最多 8 字节）；用 `-` 发送零长度帧。接收命令读取一帧，超时范围为 1–60000 ms。CAN 速率可设为 125k、250k、500k、800k 或 1m；目标总线节点必须配置为相同速率。
+
+UART0/CH340 与 CAN CDC 是同一 USB-C 接口的两种互斥路由，不能同时通过该接口使用；选择 CH340 路径时，BK7258 原生 USB 上的 CAN CDC/HID 不可用。UART2 位于独立的外部串口，不由 P13 切换。
 
 ## 构建环境
 
