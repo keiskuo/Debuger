@@ -3,6 +3,7 @@
 #include <os/os.h>
 
 #include "can_tool.h"
+#include "eeprom_tool.h"
 
 #define TAG "Practical PI"
 
@@ -34,6 +35,11 @@ int main(void)
     bk_err_t result = target_uart_init();
     if (result != BK_OK) {
         BK_LOGE(TAG, "Target UART initialization failed: %d\r\n", result);
+    }
+
+    result = eeprom_tool_init();
+    if (result != BK_OK) {
+        BK_LOGE(TAG, "EEPROM initialization failed: %d\r\n", result);
     }
 
     result = can_tool_init();

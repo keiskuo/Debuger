@@ -18,13 +18,14 @@
 - CP 启动时打开 APP 的 CP1 电源模块。
 - UART0/CH340 用作升级与系统 CLI 调试控制台；UART2 外部调试串口默认配置为 115200 8N1，并提供命令用于调整波特率、发送和读取十六进制数据。
 - SWD 探针使用 P8/SWDIO、P9/SWCLK、P0/nRESET 和 P1/SWO；USB Device HID 提供 CMSIS-DAP v1 基础 SWD 命令和 UART 模式 SWO 采集，SWO 接收仅在内部使用 UART1，不作为外部串口。
+- AT24C64 EEPROM 使用 I2C1（P42/SCL、P43/SDA），7 位地址为 `0x50`，容量 8 KB；UART0/CH340 CLI 提供信息查询、按地址读取和写入命令。
 - CAN 控制器使用 P44/CAN_TX、P45/CAN_RX 和 P46/CAN_STBY，默认 1 Mbps；BK7258 USB Device 侧提供 CDC ACM 虚拟串口，用于设置速率、发送标准 CAN 2.0 数据帧和读取接收帧。
-- P44-P46 同时复用作 LCD 的 B6/B5/B4 信号；当前由 CAN 占用，启用 LCD 前需实现外设切换，不能同时使用这组引脚。
+- P40-P46 的 UART2、I2C1、CAN 引脚同时复用作 LCD 信号；当前分别由 UART2、EEPROM I2C1 和 CAN 使用，启用 LCD 前需实现外设切换，不能同时使用这些引脚。
 - P13 控制 USB 数据开关 `USB_S`：高电平将 USB-C 的 D+/D- 接到 BK7258 原生 USB，枚举 CMSIS-DAP HID 与 CAN CDC ACM；低电平接到 CH340，提供 UART0 下载/CLI。两种路径共用同一个 USB-C 接口且互斥，因此 CAN CDC 与 UART0/CH340 不能同时通过该 USB-C 使用；后续由屏幕选择使用哪一路。UART2 接在独立的外部调试串口上，不经过 P13。
 - 已配置 BK7258 双核分区、外设 GPIO 和 8 MB PSRAM。
 - 已通过 `make bk7258` 完成完整固件打包。
 
-TF 卡、LCD、I2C、音频、电池检测和屏幕 USB 路径选择等功能目前处于硬件预留或待固件开发状态。电源、UART2、CMSIS-DAP/SWO 和 CAN 固件均已通过完整固件编译；SWD 目标通信、HID/CDC USB 枚举、SWO 采集、CAN 总线通信、按键开关机及 UART2 实际收发仍需在板上验证。USB 描述符中的 VID/PID 目前为开发占位值，量产前需替换为已分配的标识。
+TF 卡、LCD、音频、电池检测和屏幕 USB 路径选择等功能目前处于硬件预留或待固件开发状态。电源、UART2、AT24C64 EEPROM、CMSIS-DAP/SWO 和 CAN 固件均已通过完整固件编译；SWD 目标通信、HID/CDC USB 枚举、SWO 采集、EEPROM 实际读写、CAN 总线通信、按键开关机及 UART2 实际收发仍需在板上验证。USB 描述符中的 VID/PID 目前为开发占位值，量产前需替换为已分配的标识。
 
 ## 产品定位
 
@@ -76,7 +77,7 @@ TF 卡、LCD、I2C、音频、电池检测和屏幕 USB 路径选择等功能目
 | 复位 | `RST`、`MRST` | 模组复位网络 |
 | 显示屏 | `TFT_*`、FPC | 包含 DC、SCL、CS、RST、SDA、BL 等信号 |
 | TF 卡 | `SD_CLK`、`SD_CMD`、`SD_D0` 到 `SD_D3`、`SD_CD` | 1-bit/4-bit SDIO 接口及卡检测 |
-| I2C | `I2C1_SCL`、`I2C1_SDA` | GPIO42 为 SCL，GPIO43 为 SDA |
+| I2C/EEPROM | `I2C1_SCL`、`I2C1_SDA`、AT24C64 | GPIO42/43 分别为 SCL/SDA，EEPROM 地址为 `0x50` |
 | CAN | `CAN_TX`、`CAN_RX`、`CAN_STBY`、`CANH`、`CANL` | XL65HVD231DR 收发器 |
 | 电池 | `VBAT`、`BAT_AD`、`VBAT` 供电接插件 | 电池充电与电池电压检测 |
 | 温度检测 | `TEMP` | 外部热敏网络 |
@@ -97,7 +98,7 @@ TF 卡、LCD、I2C、音频、电池检测和屏幕 USB 路径选择等功能目
 | P2/P3/P4 | SDIO 主机 CLK/CMD/DATA0 | 未配置 |
 | P10/P11 | UART0 RXD/TXD | UART0 RXD/TXD |
 | P13 | USB 数据开关 `USB_S`（高=BK7258 原生 USB/CAN CDC，低=CH340/UART0；两路互斥） | 未配置 |
-| P42/P43 | I2C1 SCL/SDA | I2C1 SCL/SDA |
+| P42/P43 | I2C1 SCL/SDA（AT24C64 EEPROM） | I2C1 SCL/SDA |
 | P40/P41 | UART2 RXD/TXD | UART2 RXD/TXD |
 | P44/P45/P46 | CAN TX/RX/STBY（与 LCD B6/B5/B4 复用） | 未配置 |
 | P14-P26 等 | LCD 显示控制和数据 | 未配置 |
@@ -117,6 +118,18 @@ target_uart read 1000
 ```
 
 `send` 接收无空格的十六进制字节串（最多 48 字节）；`read` 等待指定毫秒数（默认 1000，最大 60000），并以十六进制输出最多 32 字节。UART2 的 TX/RX 接到扩展排针 U6，默认 115200 8N1。
+
+### AT24C64 EEPROM 命令
+
+通过 UART0/CH340 进入系统 CLI，可查询 EEPROM 信息、读取或写入数据：
+
+```text
+eeprom info
+eeprom read 0x0000 16
+eeprom write 0x0000 01020304
+```
+
+地址范围为 `0x0000`–`0x1FFF`；单次读写最多 64 字节。写入按 32 字节页边界拆分，并等待 EEPROM 写周期完成。
 
 ### USB CDC CAN 调试命令
 

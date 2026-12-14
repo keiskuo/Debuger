@@ -3,6 +3,7 @@ set(srcs
     ap_main.c
     power_manager.c
     target_uart.c
+    eeprom_tool.c
     can_tool.c
     can_usb_cdc.c
     swd_probe.c
