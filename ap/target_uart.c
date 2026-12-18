@@ -1,5 +1,6 @@
 #include <bk_private/bk_cli.h>
 #include <components/log.h>
+#include <driver/gpio.h>
 #include <driver/uart.h>
 #include <os/os.h>
 
@@ -84,6 +85,13 @@ static int target_uart_map_pins(void)
         result = gpio_dev_map(target_pins[i], target_devices[i]);
         if (result != BK_OK) {
             BK_LOGE(TAG, "Unable to map UART2 to GPIO%d: %d\r\n",
+                    target_pins[i], result);
+            return result;
+        }
+
+        result = bk_gpio_pull_up(target_pins[i]);
+        if (result != BK_OK) {
+            BK_LOGE(TAG, "Unable to enable pull-up on UART2 GPIO%d: %d\r\n",
                     target_pins[i], result);
             return result;
         }
