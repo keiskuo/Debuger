@@ -6,7 +6,7 @@
 
 #define POWER_HOLD_GPIO GPIO_35
 #define POWER_KEY_GPIO GPIO_39
-#define POWER_HOLD_TIME_MS 5000
+#define POWER_HOLD_TIME_MS 2000
 #define POWER_KEY_DEBOUNCE_MS 50
 #define POWER_KEY_SAMPLE_MS 10
 #define POWER_MONITOR_STACK_SIZE 1536
@@ -146,7 +146,7 @@ void power_manager_init(void)
         power_control_fail("Set PWR_EN low", result);
     }
 
-    BK_LOGI(TAG, "Waiting for a 5-second power-button hold\r\n");
+    BK_LOGI(TAG, "Waiting for a 2-second power-button hold\r\n");
     result = wait_for_power_on_hold();
     if (result != BK_OK) {
         power_control_fail("Wait for power-on hold", result);
