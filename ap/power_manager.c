@@ -153,8 +153,14 @@ void power_manager_init(void)
                            BK_FAIL);
     }
 
-    BK_LOGW(TAG, "Power hold established during early boot; waiting for key release\r\n");
-    bk_err_t result = wait_for_power_on_release();
+    bk_err_t result = bk_gpio_set_output_high(POWER_HOLD_GPIO);
+    if (result != BK_OK) {
+        power_control_fail("Reassert power hold after driver initialization",
+                           result);
+    }
+
+    BK_LOGW(TAG, "Power hold restored after driver initialization; waiting for key release\r\n");
+    result = wait_for_power_on_release();
     if (result != BK_OK) {
         power_control_fail("Wait for power-on key release", result);
     }

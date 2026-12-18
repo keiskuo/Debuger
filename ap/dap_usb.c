@@ -398,7 +398,7 @@ bk_err_t cmsis_dap_init(void)
         return result;
     }
 
-    result = dap_usb_select_device_path();
+    result = dap_usb_select_ch340_path();
     if (result != BK_OK) {
         BK_LOGE(TAG, "USB switch selection failed: %d\r\n", result);
         return result;

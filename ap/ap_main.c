@@ -3,6 +3,7 @@
 #include <os/os.h>
 
 #include "can_tool.h"
+#include "dap_usb_route.h"
 #include "eeprom_tool.h"
 #include "screen.h"
 
@@ -58,6 +59,10 @@ int main(void)
     result = screen_init();
     if (result != BK_OK) {
         BK_LOGE(TAG, "Screen initialization failed: %d\r\n", result);
+        result = dap_usb_set_route(false);
+        if (result != BK_OK) {
+            BK_LOGE(TAG, "Failed to restore CH340 USB route: %d\r\n", result);
+        }
     }
 
     BK_LOGI(TAG, "READY: Hello Practical PI BK7258\r\n");

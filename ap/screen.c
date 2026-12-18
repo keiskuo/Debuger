@@ -2,9 +2,11 @@
 
 #include "dap_usb_route.h"
 
-#include <arch_delay.h>
+#include <common/bk_include.h>
+#include <bk_misc.h>
 #include <components/log.h>
 #include <driver/gpio.h>
+#include <driver/spi.h>
 #include <os/os.h>
 
 #include "gpio_driver.h"
@@ -14,17 +16,16 @@
 #define SCREEN_WIDTH 240
 #define SCREEN_HEIGHT 320
 #define SCREEN_SCALE 2
+#define SCREEN_COLOR_BUFFER_BYTES 1024
 #define SCREEN_KEY_COUNT 5
 #define SCREEN_KEY_SCAN_MS 20
 #define SCREEN_KEY_DEBOUNCE_SCANS 2
 #define SCREEN_WORKER_STACK_SIZE 2048
 
 #define SCREEN_TFT_DC_GPIO GPIO_3
-#define SCREEN_TFT_SDA_GPIO GPIO_4
 #define SCREEN_TFT_RESET_GPIO GPIO_5
 #define SCREEN_TFT_BACKLIGHT_GPIO GPIO_6
 #define SCREEN_TFT_CS_GPIO GPIO_7
-#define SCREEN_TFT_SCL_GPIO GPIO_14
 
 #define SCREEN_KEY_K1_GPIO GPIO_30
 #define SCREEN_KEY_K2_GPIO GPIO_31
@@ -106,33 +107,15 @@ static beken_thread_t s_screen_thread;
 static bool s_screen_thread_running;
 static bool s_selected_bk_usb;
 static bool s_route_error;
+static uint8_t s_color_buffer[SCREEN_COLOR_BUFFER_BYTES];
 
 static bk_err_t screen_write_byte(uint8_t value)
 {
-    for (uint8_t mask = 0x80; mask != 0; mask >>= 1) {
-        bk_err_t result =
-            bk_gpio_set_output_value(SCREEN_TFT_SDA_GPIO, (value & mask) != 0);
-        if (result != BK_OK) {
-            return result;
-        }
-        arch_delay_us(1);
-
-        result = bk_gpio_set_output_high(SCREEN_TFT_SCL_GPIO);
-        if (result != BK_OK) {
-            return result;
-        }
-        arch_delay_us(1);
-
-        result = bk_gpio_set_output_low(SCREEN_TFT_SCL_GPIO);
-        if (result != BK_OK) {
-            return result;
-        }
-    }
-
-    return BK_OK;
+    return bk_spi_write_bytes(SPI_ID_1, &value, sizeof(value));
 }
 
-static bk_err_t screen_write_command(uint8_t command)
+static bk_err_t screen_write_command_data(uint8_t command,
+                                          const uint8_t *data, size_t size)
 {
     bk_err_t result = bk_gpio_set_output_low(SCREEN_TFT_CS_GPIO);
     if (result == BK_OK) {
@@ -141,15 +124,7 @@ static bk_err_t screen_write_command(uint8_t command)
     if (result == BK_OK) {
         result = screen_write_byte(command);
     }
-
-    bk_err_t cs_result = bk_gpio_set_output_high(SCREEN_TFT_CS_GPIO);
-    return result != BK_OK ? result : cs_result;
-}
-
-static bk_err_t screen_write_data(const uint8_t *data, size_t size)
-{
-    bk_err_t result = bk_gpio_set_output_low(SCREEN_TFT_CS_GPIO);
-    if (result == BK_OK) {
+    if (result == BK_OK && size > 0) {
         result = bk_gpio_set_output_high(SCREEN_TFT_DC_GPIO);
     }
 
@@ -159,6 +134,33 @@ static bk_err_t screen_write_data(const uint8_t *data, size_t size)
 
     bk_err_t cs_result = bk_gpio_set_output_high(SCREEN_TFT_CS_GPIO);
     return result != BK_OK ? result : cs_result;
+}
+
+static bk_err_t screen_write_command(uint8_t command)
+{
+    return screen_write_command_data(command, NULL, 0);
+}
+
+static bk_err_t screen_begin_pixel_write(void)
+{
+    bk_err_t result = bk_gpio_set_output_low(SCREEN_TFT_CS_GPIO);
+    if (result == BK_OK) {
+        result = bk_gpio_set_output_low(SCREEN_TFT_DC_GPIO);
+    }
+    if (result == BK_OK) {
+        result = screen_write_byte(0x2C);
+    }
+    if (result == BK_OK) {
+        result = bk_gpio_set_output_high(SCREEN_TFT_DC_GPIO);
+    }
+    if (result != BK_OK) {
+        bk_err_t cs_result = bk_gpio_set_output_high(SCREEN_TFT_CS_GPIO);
+        if (cs_result != BK_OK) {
+            BK_LOGE(TAG, "Failed to release display CS: %d\r\n", cs_result);
+        }
+        return result;
+    }
+    return BK_OK;
 }
 
 static bk_err_t screen_set_window(uint16_t x0, uint16_t y0,
@@ -171,20 +173,36 @@ static bk_err_t screen_set_window(uint16_t x0, uint16_t y0,
         (uint8_t)(y0 >> 8), (uint8_t)y0, (uint8_t)(y1 >> 8), (uint8_t)y1,
     };
 
-    bk_err_t result = screen_write_command(0x2A);
+    bk_err_t result =
+        screen_write_command_data(0x2A, column_data, sizeof(column_data));
     if (result == BK_OK) {
-        result = screen_write_data(column_data, sizeof(column_data));
-    }
-    if (result == BK_OK) {
-        result = screen_write_command(0x2B);
-    }
-    if (result == BK_OK) {
-        result = screen_write_data(row_data, sizeof(row_data));
-    }
-    if (result == BK_OK) {
-        result = screen_write_command(0x2C);
+        result =
+            screen_write_command_data(0x2B, row_data, sizeof(row_data));
     }
     return result;
+}
+
+static bk_err_t screen_write_color_pixels(uint32_t pixel_count, uint16_t color)
+{
+    for (size_t i = 0; i < sizeof(s_color_buffer); i += 2) {
+        s_color_buffer[i] = (uint8_t)(color >> 8);
+        s_color_buffer[i + 1] = (uint8_t)color;
+    }
+
+    uint32_t remaining_bytes = pixel_count * 2;
+    while (remaining_bytes > 0) {
+        uint32_t transfer_size = remaining_bytes < sizeof(s_color_buffer)
+                                     ? remaining_bytes
+                                     : sizeof(s_color_buffer);
+        bk_err_t result =
+            bk_spi_write_bytes(SPI_ID_1, s_color_buffer, transfer_size);
+        if (result != BK_OK) {
+            return result;
+        }
+        remaining_bytes -= transfer_size;
+    }
+
+    return BK_OK;
 }
 
 static bk_err_t screen_fill_rect(uint16_t x, uint16_t y, uint16_t width,
@@ -205,17 +223,11 @@ static bk_err_t screen_fill_rect(uint16_t x, uint16_t y, uint16_t width,
         return result;
     }
 
-    result = bk_gpio_set_output_low(SCREEN_TFT_CS_GPIO);
-    if (result == BK_OK) {
-        result = bk_gpio_set_output_high(SCREEN_TFT_DC_GPIO);
-    }
+    result = screen_begin_pixel_write();
 
     uint32_t pixel_count = (uint32_t)width * height;
-    for (uint32_t i = 0; result == BK_OK && i < pixel_count; ++i) {
-        result = screen_write_byte((uint8_t)(color >> 8));
-        if (result == BK_OK) {
-            result = screen_write_byte((uint8_t)color);
-        }
+    if (result == BK_OK) {
+        result = screen_write_color_pixels(pixel_count, color);
     }
 
     bk_err_t cs_result = bk_gpio_set_output_high(SCREEN_TFT_CS_GPIO);
@@ -250,35 +262,32 @@ static bk_err_t screen_draw_char(uint16_t x, uint16_t y, char value,
 {
     uint16_t width = 6 * scale;
     uint16_t height = 8 * scale;
+    size_t pixel_data_size = 0;
     if (x + width > SCREEN_WIDTH || y + height > SCREEN_HEIGHT) {
         return BK_OK;
     }
 
-    bk_err_t result =
-        screen_set_window(x, y, x + width - 1, y + height - 1);
-    if (result != BK_OK) {
-        return result;
-    }
-    result = bk_gpio_set_output_low(SCREEN_TFT_CS_GPIO);
-    if (result == BK_OK) {
-        result = bk_gpio_set_output_high(SCREEN_TFT_DC_GPIO);
-    }
-
     const uint8_t *glyph = screen_get_glyph(value);
-    for (uint16_t row = 0; result == BK_OK && row < height; ++row) {
+    for (uint16_t row = 0; row < height; ++row) {
         uint8_t glyph_row = row / scale;
-        for (uint16_t column = 0;
-             result == BK_OK && column < width; ++column) {
+        for (uint16_t column = 0; column < width; ++column) {
             uint8_t glyph_column = column / scale;
             bool foreground_pixel =
                 glyph_row < 7 && glyph_column < 5 &&
-                (glyph[glyph_column] & (1U << (6 - glyph_row))) != 0;
+                (glyph[glyph_column] & (1U << glyph_row)) != 0;
             uint16_t color = foreground_pixel ? foreground : background;
-            result = screen_write_byte((uint8_t)(color >> 8));
-            if (result == BK_OK) {
-                result = screen_write_byte((uint8_t)color);
-            }
+            s_color_buffer[pixel_data_size++] = (uint8_t)(color >> 8);
+            s_color_buffer[pixel_data_size++] = (uint8_t)color;
         }
+    }
+
+    bk_err_t result =
+        screen_set_window(x, y, x + width - 1, y + height - 1);
+    if (result == BK_OK) {
+        result = screen_begin_pixel_write();
+    }
+    if (result == BK_OK) {
+        result = bk_spi_write_bytes(SPI_ID_1, s_color_buffer, pixel_data_size);
     }
 
     bk_err_t cs_result = bk_gpio_set_output_high(SCREEN_TFT_CS_GPIO);
@@ -459,15 +468,31 @@ static bk_err_t screen_configure_gpio(gpio_id_t gpio, gpio_io_mode_t io_mode,
     return bk_gpio_set_config(gpio, &config);
 }
 
+static bk_err_t screen_spi_init(void)
+{
+    bk_err_t result = bk_spi_driver_init();
+    if (result != BK_OK) {
+        return result;
+    }
+
+    spi_config_t config = {0};
+    config.role = SPI_ROLE_MASTER;
+    config.bit_width = SPI_BIT_WIDTH_8BITS;
+    config.polarity = SPI_POLARITY_LOW;
+    config.phase = SPI_PHASE_1ST_EDGE;
+    config.wire_mode = SPI_4WIRE_MODE;
+    config.baud_rate = 10000000;
+    config.bit_order = SPI_MSB_FIRST;
+    return bk_spi_init(SPI_ID_1, &config);
+}
+
 static bk_err_t screen_configure_pins(void)
 {
     const gpio_id_t output_pins[] = {
         SCREEN_TFT_DC_GPIO,
-        SCREEN_TFT_SDA_GPIO,
         SCREEN_TFT_RESET_GPIO,
         SCREEN_TFT_BACKLIGHT_GPIO,
         SCREEN_TFT_CS_GPIO,
-        SCREEN_TFT_SCL_GPIO,
     };
 
     for (size_t i = 0; i < sizeof(output_pins) / sizeof(output_pins[0]); ++i) {
@@ -492,13 +517,7 @@ static bk_err_t screen_configure_pins(void)
 
     bk_err_t result = bk_gpio_set_output_high(SCREEN_TFT_CS_GPIO);
     if (result == BK_OK) {
-        result = bk_gpio_set_output_low(SCREEN_TFT_SCL_GPIO);
-    }
-    if (result == BK_OK) {
         result = bk_gpio_set_output_high(SCREEN_TFT_DC_GPIO);
-    }
-    if (result == BK_OK) {
-        result = bk_gpio_set_output_low(SCREEN_TFT_SDA_GPIO);
     }
     if (result == BK_OK) {
         result = bk_gpio_set_output_high(SCREEN_TFT_RESET_GPIO);
@@ -523,47 +542,29 @@ static bk_err_t screen_panel_init(void)
     if (result != BK_OK) {
         return result;
     }
-    result = rtos_delay_milliseconds(120);
-    if (result != BK_OK) {
-        return result;
-    }
-
-    result = screen_write_command(0x01);
-    if (result != BK_OK) {
-        return result;
-    }
-    result = rtos_delay_milliseconds(150);
-    if (result != BK_OK) {
-        return result;
-    }
-
-    result = screen_write_command(0x11);
-    if (result != BK_OK) {
-        return result;
-    }
-    result = rtos_delay_milliseconds(120);
+    result = rtos_delay_milliseconds(200);
     if (result != BK_OK) {
         return result;
     }
 
     const uint8_t madctl[] = {0x00};
-    const uint8_t colmod[] = {0x55};
-    const uint8_t porch[] = {0x3F, 0x3F, 0x00, 0x33, 0x33};
+    const uint8_t colmod[] = {0x05};
+    const uint8_t porch[] = {0x0C, 0x0C, 0x00, 0x33, 0x33};
     const uint8_t gate[] = {0x35};
-    const uint8_t vcom[] = {0x2A};
+    const uint8_t vcom[] = {0x19};
     const uint8_t lcm[] = {0x2C};
     const uint8_t vdv_enable[] = {0x01};
-    const uint8_t vrh[] = {0x0B};
+    const uint8_t vrh[] = {0x12};
     const uint8_t vdv[] = {0x20};
-    const uint8_t frame_rate[] = {0x1F};
+    const uint8_t frame_rate[] = {0x0F};
     const uint8_t power[] = {0xA4, 0xA1};
     const uint8_t positive_gamma[] = {
-        0xD0, 0x01, 0x08, 0x0F, 0x11, 0x2A, 0x36,
-        0x55, 0x44, 0x3A, 0x0B, 0x06, 0x11, 0x20,
+        0xD0, 0x04, 0x0D, 0x11, 0x13, 0x2B, 0x3F,
+        0x54, 0x4C, 0x18, 0x0D, 0x0B, 0x1F, 0x23,
     };
     const uint8_t negative_gamma[] = {
-        0xD0, 0x02, 0x07, 0x0A, 0x0B, 0x18, 0x34,
-        0x43, 0x4A, 0x2B, 0x1B, 0x1C, 0x22, 0x1F,
+        0xD0, 0x04, 0x0C, 0x11, 0x13, 0x2C, 0x3F,
+        0x44, 0x51, 0x2F, 0x1F, 0x1F, 0x20, 0x23,
     };
     const struct {
         uint8_t command;
@@ -588,18 +589,19 @@ static bk_err_t screen_panel_init(void)
     for (size_t i = 0;
          result == BK_OK &&
          i < sizeof(init_commands) / sizeof(init_commands[0]); ++i) {
-        result = screen_write_command(init_commands[i].command);
-        if (result == BK_OK) {
-            result = screen_write_data(init_commands[i].data,
-                                       init_commands[i].size);
-        }
+        result = screen_write_command_data(init_commands[i].command,
+                                           init_commands[i].data,
+                                           init_commands[i].size);
     }
 
     if (result == BK_OK) {
         result = screen_write_command(0x21);
     }
     if (result == BK_OK) {
-        result = screen_write_command(0x13);
+        result = screen_write_command(0x11);
+    }
+    if (result == BK_OK) {
+        result = rtos_delay_milliseconds(120);
     }
     if (result == BK_OK) {
         result = screen_write_command(0x29);
@@ -618,6 +620,12 @@ bk_err_t screen_init(void)
     bk_err_t result = bk_gpio_driver_init();
     if (result != BK_OK) {
         BK_LOGE(TAG, "GPIO driver initialization failed: %d\r\n", result);
+        return result;
+    }
+
+    result = screen_spi_init();
+    if (result != BK_OK) {
+        BK_LOGE(TAG, "SPI1 initialization failed: %d\r\n", result);
         return result;
     }
 
