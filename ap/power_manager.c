@@ -1,4 +1,5 @@
 #include <components/log.h>
+#include <driver/aon_rtc.h>
 #include <driver/gpio.h>
 #include <os/os.h>
 
@@ -12,6 +13,8 @@
 #define POWER_MONITOR_STACK_SIZE 1536
 
 static beken_thread_t s_power_monitor_thread;
+static bk_err_t s_power_early_init_result;
+static bool s_power_hold_acquired;
 
 static bool power_key_is_pressed(void)
 {
@@ -30,20 +33,19 @@ static void power_control_fail(const char *operation, bk_err_t error)
     }
 }
 
-static bk_err_t wait_for_power_on_hold(void)
+static bk_err_t wait_for_power_on_hold_early(uint32_t rtc_frequency)
 {
+    uint64_t debounce_ticks =
+        ((uint64_t)rtc_frequency * POWER_KEY_DEBOUNCE_MS) / 1000U;
+    uint64_t hold_ticks =
+        ((uint64_t)rtc_frequency * POWER_HOLD_TIME_MS) / 1000U;
     bool candidate_pressed = power_key_is_pressed();
     bool stable_pressed = false;
-    uint32_t candidate_since = rtos_get_time();
-    uint32_t pressed_since = 0;
+    uint64_t candidate_since = bk_aon_rtc_get_current_tick(AON_RTC_ID_1);
+    uint64_t pressed_since = 0;
 
     for (;;) {
-        bk_err_t result = rtos_delay_milliseconds(POWER_KEY_SAMPLE_MS);
-        if (result != BK_OK) {
-            return result;
-        }
-
-        uint32_t now = rtos_get_time();
+        uint64_t now = bk_aon_rtc_get_current_tick(AON_RTC_ID_1);
         bool pressed = power_key_is_pressed();
         if (pressed != candidate_pressed) {
             candidate_pressed = pressed;
@@ -51,15 +53,15 @@ static bk_err_t wait_for_power_on_hold(void)
         }
 
         if ((candidate_pressed != stable_pressed) &&
-            (uint32_t)(now - candidate_since) >= POWER_KEY_DEBOUNCE_MS) {
+            (now - candidate_since) >= debounce_ticks) {
             stable_pressed = candidate_pressed;
             if (stable_pressed) {
-                pressed_since = now;
+                pressed_since = candidate_since;
             }
         }
 
-        if (stable_pressed &&
-            (uint32_t)(now - pressed_since) >= POWER_HOLD_TIME_MS) {
+        if (stable_pressed && candidate_pressed &&
+            (now - pressed_since) >= hold_ticks) {
             return BK_OK;
         }
     }
@@ -116,7 +118,7 @@ static void power_monitor_thread(beken_thread_arg_t arg)
             (uint32_t)(now - candidate_since) >= POWER_KEY_DEBOUNCE_MS) {
             stable_pressed = candidate_pressed;
             if (stable_pressed) {
-                pressed_since = now;
+                pressed_since = candidate_since;
             }
         }
 
@@ -141,24 +143,18 @@ static void power_monitor_thread(beken_thread_arg_t arg)
 
 void power_manager_init(void)
 {
-    bk_err_t result = bk_gpio_set_output_low(POWER_HOLD_GPIO);
-    if (result != BK_OK) {
-        power_control_fail("Set PWR_EN low", result);
+    if (s_power_early_init_result != BK_OK) {
+        power_control_fail("Early power hold initialization",
+                           s_power_early_init_result);
     }
 
-    BK_LOGI(TAG, "Waiting for a 2-second power-button hold\r\n");
-    result = wait_for_power_on_hold();
-    if (result != BK_OK) {
-        power_control_fail("Wait for power-on hold", result);
+    if (!s_power_hold_acquired) {
+        power_control_fail("Power hold was not established during early boot",
+                           BK_FAIL);
     }
 
-    result = bk_gpio_set_output_high(POWER_HOLD_GPIO);
-    if (result != BK_OK) {
-        power_control_fail("Set PWR_EN high", result);
-    }
-
-    BK_LOGI(TAG, "Power hold enabled\r\n");
-    result = wait_for_power_on_release();
+    BK_LOGW(TAG, "Power hold established during early boot; waiting for key release\r\n");
+    bk_err_t result = wait_for_power_on_release();
     if (result != BK_OK) {
         power_control_fail("Wait for power-on key release", result);
     }
@@ -172,4 +168,39 @@ void power_manager_init(void)
     if (result != BK_OK) {
         power_control_fail("Create power monitor", result);
     }
+}
+
+void power_manager_early_init(void)
+{
+    bk_err_t result = bk_gpio_driver_init();
+    if (result != BK_OK) {
+        s_power_early_init_result = result;
+        return;
+    }
+
+    result = bk_gpio_set_output_low(POWER_HOLD_GPIO);
+    if (result != BK_OK) {
+        s_power_early_init_result = result;
+        return;
+    }
+
+    uint32_t rtc_frequency = bk_rtc_get_clock_freq();
+    if (rtc_frequency == 0) {
+        s_power_early_init_result = BK_FAIL;
+        return;
+    }
+
+    result = wait_for_power_on_hold_early(rtc_frequency);
+    if (result != BK_OK) {
+        s_power_early_init_result = result;
+        return;
+    }
+
+    result = bk_gpio_set_output_high(POWER_HOLD_GPIO);
+    if (result != BK_OK) {
+        s_power_early_init_result = result;
+        return;
+    }
+
+    s_power_hold_acquired = true;
 }

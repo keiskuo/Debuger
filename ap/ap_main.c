@@ -9,6 +9,7 @@
 #define TAG "Practical PI"
 
 void power_manager_init(void);
+void power_manager_early_init(void);
 bk_err_t target_uart_init(void);
 bk_err_t cmsis_dap_init(void);
 
@@ -20,6 +21,7 @@ void bk_module_init(void)
     /* The SDK calls this hook before the scheduler and again after driver init. */
     if (first_call) {
         first_call = false;
+        power_manager_early_init();
         return;
     }
 
