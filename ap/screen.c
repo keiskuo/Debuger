@@ -51,11 +51,11 @@ typedef enum {
 } screen_key_t;
 
 static const gpio_id_t s_key_gpio[SCREEN_KEY_COUNT] = {
-    SCREEN_KEY_K1_GPIO,
-    SCREEN_KEY_K2_GPIO,
+    SCREEN_KEY_K5_GPIO,
     SCREEN_KEY_K3_GPIO,
     SCREEN_KEY_K4_GPIO,
-    SCREEN_KEY_K5_GPIO,
+    SCREEN_KEY_K1_GPIO,
+    SCREEN_KEY_K2_GPIO,
 };
 
 static const uint8_t s_font[][5] = {
@@ -372,11 +372,11 @@ static bk_err_t screen_render_cards(void)
 static bk_err_t screen_render_status(void)
 {
     bk_err_t result = screen_fill_rect(0, 304, SCREEN_WIDTH, 16, COLOR_BLACK);
-    if (result != BK_OK || !s_route_error) {
-        return result;
+    if (result == BK_OK && s_route_error) {
+        result = screen_draw_text(10, 306, "USB INIT ERROR", 1,
+                                  COLOR_ERROR, COLOR_BLACK);
     }
-    return screen_draw_text(10, 306, "USB INIT ERROR", 1,
-                            COLOR_ERROR, COLOR_BLACK);
+    return result;
 }
 
 static void screen_handle_key(screen_key_t key)
