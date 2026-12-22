@@ -26,7 +26,7 @@
 - 已配置 BK7258 双核分区、外设 GPIO 和 8 MB PSRAM。
 - 已通过 `make bk7258` 完成完整固件打包。
 
-TF 卡、音频和电池检测等功能仍待固件开发；TF 卡需与屏幕共享 P3/P4 引脚时分复用。屏幕初始化、按键扫描和 USB 路由选择已加入固件并通过完整编译，但 ST7789 显示效果、按键方向、P13 实际切换、SWD 目标通信、HID/CDC USB 枚举、SWO 采集、EEPROM 实际读写、CAN 总线通信、按键开关机及 UART2 实际收发仍需上板验证。USB 描述符使用 ARM CMSIS-DAP 标识（VID `0x0D28`、PID `0x0204`、序列号 `D000-0001`），更换产品 VID/PID 时需同步更新 `ap/dap_usb.c` 与 `ap/cmsis_dap.c` 中的字符串。
+TF 卡、音频和电池检测等功能仍待固件开发；TF 卡需与屏幕共享 P3/P4 引脚时分复用。屏幕初始化、按键扫描和 USB 路由选择已加入固件并通过完整编译；CMSIS-DAP HID + CAN CDC USB 枚举、USB 路由切换、SWD 目标连接及 Keil MDK 的擦除/编程/校验已在 STM32F407VET6 上验证。ST7789 显示效果、SWO 采集、EEPROM 实际读写、CAN 总线实际收发、按键开关机及 UART2 实际收发仍需上板验证。USB 描述符使用 ARM CMSIS-DAP 标识（VID `0x0D28`、PID `0x0204`、序列号 `D000-0001`），更换产品 VID/PID 时需同步更新 `ap/dap_usb.c` 与 `ap/cmsis_dap.c` 中的字符串。
 
 ## 产品定位
 
@@ -147,6 +147,8 @@ can read 1000
 
 发送命令使用标准 11 位 ID（十进制，或 `0x` 前缀十六进制），数据为无空格十六进制（最多 8 字节）；用 `-` 发送零长度帧。接收命令读取一帧，超时范围为 1–60000 ms。CAN 速率可设为 125k、250k、500k、800k 或 1m；目标总线节点必须配置为相同速率。
 
+同一 CDC 串口还提供 CMSIS-DAP 诊断命令 `dap stat` 和 `dap hist`，分别输出 DAP 命令/SWD ACK 统计和最近命令历史，用于排查探针连接问题。
+
 UART0/CH340 与 CAN CDC 是同一 USB-C 接口的两种互斥路由，不能同时通过该接口使用；选择 CH340 路径时，BK7258 原生 USB 上的 CAN CDC/HID 不可用。UART2 位于独立的外部串口，不由 P13 切换。
 
 ### ST7789 屏幕与五向按键
@@ -221,5 +223,17 @@ $ lsusb | grep 0d28
 Bus 001 Device 003: ID 0d28:0204 ... DAPLINK CMSIS-DAP
 ```
 
-6. 用 `pyocd list` 或 OpenOCD（`interface/cmsis-dap.cfg`）应能识别到该 DAP 探针，并能通过 SWD 连接目标芯片。CAN 调试则使用同设备枚举出的 CDC ACM 串口（`/dev/ttyACM*`）。
+6. 用 Keil MDK、`pyocd list` 或 OpenOCD（`interface/cmsis-dap.cfg`）应能识别到该 DAP 探针，并能通过 SWD 连接目标芯片；Keil 的已验证配置见下文。CAN 调试则使用同设备枚举出的 CDC ACM 串口（`/dev/ttyACM*`）。
 7. 在屏幕菜单再次切回 `CH340 UART0` 并按 K2 后，P13 拉低，主机重新枚举为 CH340 串口；再次切回 `BK USB + CAN` 后 CMSIS-DAP 与 CAN CDC 应重新出现。
+
+### Keil MDK SWD 下载
+
+已验证 Keil MDK 5.37 通过该 CMSIS-DAP 探针对 STM32F407VET6 进行擦除、编程和校验。`Options for Target → Debug → Settings` 中推荐设置：
+
+- `Port`: `SW`
+- `Max Clock`: `100kHz`
+- `Connect`: `Normal`
+- `Reset`: `HW RESET`
+- 勾选 `Reset after Connect`
+
+目标板需连接 `SWDIO`、`SWCLK`、`GND` 和 `NRST`，并与 BK7258 共地。使用 `Reset: HW RESET` 可避免目标应用运行后第二次下载出现 `Flash Timeout`；仅使用 `SYSRESETREQ` 时可能出现该问题。当前固件未实现无物理 NRST 的虚拟 nRESET，因此不接 NRST 时连续下载不能保证成功。
