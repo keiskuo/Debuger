@@ -343,15 +343,15 @@ static bk_err_t screen_render_static(void)
                                   COLOR_WHITE, COLOR_BLACK);
     }
     if (result == BK_OK) {
-        result = screen_draw_text(10, 250, "K1 UP  K2 DOWN", 1,
+        result = screen_draw_text(10, 250, "K5 UP   K3 DOWN", 1,
                                   COLOR_TEXT_MUTED, COLOR_BLACK);
     }
     if (result == BK_OK) {
-        result = screen_draw_text(10, 266, "K3 LEFT K4 RIGHT", 1,
+        result = screen_draw_text(10, 266, "K4 LEFT K1 RIGHT", 1,
                                   COLOR_TEXT_MUTED, COLOR_BLACK);
     }
     if (result == BK_OK) {
-        result = screen_draw_text(10, 282, "K5 APPLY ROUTE", 1,
+        result = screen_draw_text(10, 282, "K2 APPLY ROUTE", 1,
                                   COLOR_TEXT_MUTED, COLOR_BLACK);
     }
     return result;

@@ -21,12 +21,12 @@
 - AT24C64 EEPROM 使用 I2C1（P42/SCL、P43/SDA），7 位地址为 `0x50`，容量 8 KB；UART0/CH340 CLI 提供信息查询、按地址读取和写入命令。
 - ST7789 屏幕按 240×320 竖屏驱动；FPC 信号为 P2/SCL、P4/SDA、P3/DC、P7/CS、P5/RST、P6/BL。五向按键 K1–K5 为低电平有效，分别映射到 P30、P31、P27、P50、P48。
 - CAN 控制器使用 P44/CAN_TX、P45/CAN_RX 和 P46/CAN_STBY，默认 1 Mbps；BK7258 USB Device 侧提供 CDC ACM 虚拟串口，用于设置速率、发送标准 CAN 2.0 数据帧和读取接收帧。
-- 屏幕菜单使用 K1/K2 或 K3/K4 选择 USB 路径，K5 应用选择：BK7258 原生 USB（CMSIS-DAP HID + CAN CDC）或 CH340（UART0 下载/CLI）。两条路径由 P13 控制并互斥。
+- 屏幕菜单使用 K5/K3 或 K4/K1 选择 USB 路径，K2 应用选择：BK7258 原生 USB（CMSIS-DAP HID + CAN CDC）或 CH340（UART0 下载/CLI）。两条路径由 P13 控制并互斥。
 - 屏幕使用的 P3/P4 与当前 SDIO Host 的 CMD/DATA0 引脚复用；屏幕启用时这两脚切换为 TFT DC/SDA，不能同时使用 SDIO 卡接口。屏幕引脚不与 UART2（P40/P41）、EEPROM I2C1（P42/P43）或 CAN（P44-P46）冲突。
 - 已配置 BK7258 双核分区、外设 GPIO 和 8 MB PSRAM。
 - 已通过 `make bk7258` 完成完整固件打包。
 
-TF 卡、音频和电池检测等功能仍待固件开发；TF 卡需与屏幕共享 P3/P4 引脚时分复用。屏幕初始化、按键扫描和 USB 路由选择已加入固件并通过完整编译，但 ST7789 显示效果、按键方向、P13 实际切换、SWD 目标通信、HID/CDC USB 枚举、SWO 采集、EEPROM 实际读写、CAN 总线通信、按键开关机及 UART2 实际收发仍需上板验证。USB 描述符中的 VID/PID 目前为开发占位值，量产前需替换为已分配的标识。
+TF 卡、音频和电池检测等功能仍待固件开发；TF 卡需与屏幕共享 P3/P4 引脚时分复用。屏幕初始化、按键扫描和 USB 路由选择已加入固件并通过完整编译，但 ST7789 显示效果、按键方向、P13 实际切换、SWD 目标通信、HID/CDC USB 枚举、SWO 采集、EEPROM 实际读写、CAN 总线通信、按键开关机及 UART2 实际收发仍需上板验证。USB 描述符使用 ARM CMSIS-DAP 标识（VID `0x0D28`、PID `0x0204`、序列号 `D000-0001`），更换产品 VID/PID 时需同步更新 `ap/dap_usb.c` 与 `ap/cmsis_dap.c` 中的字符串。
 
 ## 产品定位
 
@@ -100,7 +100,7 @@ TF 卡、音频和电池检测等功能仍待固件开发；TF 卡需与屏幕�
 | P10/P11 | UART0 RXD/TXD | UART0 RXD/TXD |
 | P2/P3/P4 | SDIO CLK/CMD/DATA0；屏幕分别使用 TFT SCL/DC/SDA | 屏幕运行时这些引脚配置为 GPIO，不能同时用于 SDIO |
 | P5/P6/P7 | TFT RST/BL/CS | 屏幕运行时配置为 GPIO |
-| P13 | USB 数据开关 `USB_S`（高=BK7258 原生 USB/CAN CDC，低=CH340/UART0；由屏幕菜单切换） | 未配置 |
+| P13 | USB 数据开关 `USB_S`（硬件下拉默认低=CH340/UART0；固件启动时保持 CH340 路由，同时初始化 BK7258 USB Device 协议栈；由屏幕菜单手动切到 BK7258 原生 USB/CAN CDC 时置高） | 未配置 |
 | P27/P30/P31/P48/P50 | 五向按键 K3/K1/K2/K5/K4（低电平有效） | 未配置 |
 | P42/P43 | I2C1 SCL/SDA（AT24C64 EEPROM） | I2C1 SCL/SDA |
 | P40/P41 | UART2 RXD/TXD | UART2 RXD/TXD |
@@ -151,7 +151,7 @@ UART0/CH340 与 CAN CDC 是同一 USB-C 接口的两种互斥路由，不能同�
 
 ### ST7789 屏幕与五向按键
 
-上电默认使用 CH340 UART0，便于下载和查看启动日志。屏幕启动后显示 USB 路径选择菜单；按键实测方向为 K5（上）、K3（下）、K4（左）、K1（右），K2 确认并切换 P13：`BK USB + CAN` 使用 CMSIS-DAP HID 与 CAN CDC；`CH340 UART0` 使用 UART0 下载/CLI。面板按 240×320 竖屏配置，实际屏幕方向与显示效果需上板确认。
+上电默认使用 CH340 UART0，便于下载和查看启动日志；固件启动时已初始化 BK7258 USB Device 协议栈，但 P13 保持低电平，BK7258 的 D+/D- 与 USB-C 断开。屏幕启动后显示 USB 路径选择菜单；按键实测方向为 K5（上）、K3（下）、K4（左）、K1（右），K2 确认并切换 P13：`BK USB + CAN` 使用 CMSIS-DAP HID 与 CAN CDC；`CH340 UART0` 使用 UART0 下载/CLI。将 P13 切到高电平后，BK7258 的 D+/D- 接入 USB-C，主机应重新枚举出 CMSIS-DAP 与 CAN CDC。面板按 240×320 竖屏配置，实际屏幕方向与显示效果需上板确认。
 
 ## 构建环境
 
@@ -213,3 +213,13 @@ Flash 分区定义位于 [`partitions/bk7258/auto_partitions.csv`](partitions/bk
 ```text
 READY: Hello Practical PI BK7258
 ```
+
+5. 上电默认走 CH340 路径（UART0 日志/下载）。在屏幕菜单用 K5/K3（或 K4/K1）选中 `BK USB + CAN` 并按 K2 应用后，P13 置高，BK7258 的 D+/D- 接入 USB-C，主机应重新枚举出 CMSIS-DAP 复合设备：
+
+```text
+$ lsusb | grep 0d28
+Bus 001 Device 003: ID 0d28:0204 ... DAPLINK CMSIS-DAP
+```
+
+6. 用 `pyocd list` 或 OpenOCD（`interface/cmsis-dap.cfg`）应能识别到该 DAP 探针，并能通过 SWD 连接目标芯片。CAN 调试则使用同设备枚举出的 CDC ACM 串口（`/dev/ttyACM*`）。
+7. 在屏幕菜单再次切回 `CH340 UART0` 并按 K2 后，P13 拉低，主机重新枚举为 CH340 串口；再次切回 `BK USB + CAN` 后 CMSIS-DAP 与 CAN CDC 应重新出现。

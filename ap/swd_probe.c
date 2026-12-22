@@ -17,7 +17,8 @@
 #define SWJ_PIN_SWCLK (1U << 0)
 #define SWJ_PIN_SWDIO (1U << 1)
 #define SWJ_PIN_SWO (1U << 3)
-#define SWJ_PIN_NRESET (1U << 5)
+#define SWJ_PIN_NTRST (1U << 5)
+#define SWJ_PIN_NRESET (1U << 7)
 
 static uint32_t s_clock_half_period_us = 5;
 static uint8_t s_turnaround_cycles = 1;
@@ -38,22 +39,17 @@ static bk_err_t swd_configure_pin(gpio_id_t pin, gpio_io_mode_t io_mode,
 
 static bk_err_t swd_swdio_set_output(bool high)
 {
-    bk_err_t result = high ? bk_gpio_set_output_high(SWDIO_GPIO)
-                           : bk_gpio_set_output_low(SWDIO_GPIO);
-    if (result != BK_OK) {
-        return result;
-    }
-
     if (!s_swdio_output) {
-        result = swd_configure_pin(SWDIO_GPIO, GPIO_OUTPUT_ENABLE,
-                                  GPIO_PULL_DISABLE);
+        bk_err_t result = swd_configure_pin(SWDIO_GPIO, GPIO_OUTPUT_ENABLE,
+                                   GPIO_PULL_DISABLE);
         if (result != BK_OK) {
             return result;
         }
         s_swdio_output = true;
     }
 
-    return BK_OK;
+    return high ? bk_gpio_set_output_high(SWDIO_GPIO)
+                : bk_gpio_set_output_low(SWDIO_GPIO);
 }
 
 static bk_err_t swd_swdio_set_input(void)
@@ -63,7 +59,7 @@ static bk_err_t swd_swdio_set_input(void)
     }
 
     bk_err_t result = swd_configure_pin(SWDIO_GPIO, GPIO_INPUT_ENABLE,
-                                        GPIO_PULL_DISABLE);
+                                        GPIO_PULL_UP_EN);
     if (result == BK_OK) {
         s_swdio_output = false;
     }
@@ -72,13 +68,13 @@ static bk_err_t swd_swdio_set_input(void)
 
 static bk_err_t swd_clock_cycle(void)
 {
-    bk_err_t result = bk_gpio_set_output_high(SWCLK_GPIO);
+    bk_err_t result = bk_gpio_set_output_low(SWCLK_GPIO);
     if (result != BK_OK) {
         return result;
     }
 
     arch_delay_us(s_clock_half_period_us);
-    result = bk_gpio_set_output_low(SWCLK_GPIO);
+    result = bk_gpio_set_output_high(SWCLK_GPIO);
     if (result != BK_OK) {
         return result;
     }
@@ -89,14 +85,14 @@ static bk_err_t swd_clock_cycle(void)
 
 static bk_err_t swd_clock_read_bit(bool *bit)
 {
-    bk_err_t result = bk_gpio_set_output_high(SWCLK_GPIO);
+    bk_err_t result = bk_gpio_set_output_low(SWCLK_GPIO);
     if (result != BK_OK) {
         return result;
     }
 
     arch_delay_us(s_clock_half_period_us);
     *bit = bk_gpio_get_input(SWDIO_GPIO);
-    result = bk_gpio_set_output_low(SWCLK_GPIO);
+    result = bk_gpio_set_output_high(SWCLK_GPIO);
     if (result != BK_OK) {
         return result;
     }
@@ -177,7 +173,7 @@ bk_err_t swd_probe_init(void)
     }
 
     bk_err_t result = swd_configure_pin(SWDIO_GPIO, GPIO_INPUT_ENABLE,
-                                        GPIO_PULL_DISABLE);
+                                        GPIO_PULL_UP_EN);
     if (result == BK_OK) {
         result = swd_configure_pin(SWCLK_GPIO, GPIO_OUTPUT_ENABLE,
                                    GPIO_PULL_DISABLE);
@@ -200,7 +196,7 @@ bk_err_t swd_probe_init(void)
     s_turnaround_cycles = 1;
     s_data_phase_enabled = false;
 
-    result = bk_gpio_set_output_low(SWCLK_GPIO);
+    result = bk_gpio_set_output_high(SWCLK_GPIO);
     if (result == BK_OK) {
         result = bk_gpio_set_output_high(TARGET_RESET_GPIO);
     }
@@ -227,6 +223,29 @@ bk_err_t swd_probe_set_clock(uint32_t clock_hz)
         s_clock_half_period_us = 1;
     }
     return BK_OK;
+}
+
+bk_err_t swd_probe_connect(void)
+{
+    /* Always switch the target SWJ-DP to SWD mode. STM32F4 boots with its
+     * SWJ-DP in JTAG mode, and some hosts rely on the probe to perform the
+     * line-reset / JTAG-to-SWD sequence. */
+    static const uint8_t line_reset[7] = {
+        0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+    };
+    static const uint8_t jtag_to_swd[2] = {0x9e, 0xe7};
+
+    bk_err_t result = swd_probe_sequence(line_reset, 56);
+    if (result == BK_OK) {
+        result = swd_probe_sequence(jtag_to_swd, 16);
+    }
+    if (result == BK_OK) {
+        result = swd_probe_sequence(line_reset, 56);
+    }
+    if (result == BK_OK) {
+        result = swd_probe_idle_cycles(8);
+    }
+    return result;
 }
 
 bk_err_t swd_probe_set_turnaround(uint8_t cycles)
@@ -290,6 +309,26 @@ bk_err_t swd_probe_transfer(uint8_t request, uint32_t write_data,
         ack_value |= (uint32_t)ack_bit << bit;
     }
     *ack = (uint8_t)ack_value;
+
+    if (ack_value != SWD_PROBE_ACK_OK &&
+        ack_value != SWD_PROBE_ACK_WAIT &&
+        ack_value != SWD_PROBE_ACK_FAULT) {
+        /* Protocol error: back off the data phase before returning. */
+        for (uint8_t cycle = 0;
+             cycle < (uint8_t)(s_turnaround_cycles + 33U); ++cycle) {
+            result = swd_clock_cycle();
+            if (result != BK_OK) {
+                break;
+            }
+        }
+        if (result == BK_OK) {
+            result = swd_swdio_set_output(true);
+        }
+        if (result != BK_OK) {
+            *ack = SWD_PROBE_ACK_ERROR;
+        }
+        return result;
+    }
 
     bool is_read = (request_fields & 0x02U) != 0;
     bool has_data_phase = (ack_value == SWD_PROBE_ACK_OK) ||
@@ -356,11 +395,39 @@ bk_err_t swd_probe_sequence(const uint8_t *data, uint16_t bit_count)
     return BK_OK;
 }
 
+bk_err_t swd_probe_sequence_read(uint8_t *data, uint16_t bit_count)
+{
+    if (data == NULL || bit_count > 256) {
+        return BK_FAIL;
+    }
+
+    size_t byte_count = (bit_count + 7) / 8;
+    for (size_t i = 0; i < byte_count; ++i) {
+        data[i] = 0;
+    }
+
+    bk_err_t result = swd_swdio_set_input();
+    for (uint16_t bit = 0; bit < bit_count && result == BK_OK; ++bit) {
+        bool value = false;
+        result = swd_clock_read_bit(&value);
+        if (result == BK_OK && value) {
+            data[bit / 8] |= (uint8_t)(1U << (bit % 8));
+        }
+    }
+    if (result == BK_OK) {
+        result = swd_swdio_set_output(true);
+    }
+    return result;
+}
+
 bk_err_t swd_probe_idle_cycles(uint8_t cycles)
 {
-    bk_err_t result = swd_swdio_set_output(true);
+    bk_err_t result = swd_swdio_set_output(false);
     for (uint8_t cycle = 0; result == BK_OK && cycle < cycles; ++cycle) {
         result = swd_clock_cycle();
+    }
+    if (result == BK_OK) {
+        result = swd_swdio_set_output(true);
     }
     return result;
 }
@@ -389,16 +456,20 @@ bk_err_t swd_probe_set_pins(uint8_t output, uint8_t select)
 uint8_t swd_probe_get_pins(void)
 {
     uint8_t pins = 0;
-    if (bk_gpio_get_input(SWCLK_GPIO)) {
+    /* Read the output register for pins driven by the probe. bk_gpio_get_input()
+     * returns a nonzero error code when the pin is not in input mode, which
+     * would otherwise be mistaken for a logic high. */
+    if (bk_gpio_get_output(SWCLK_GPIO)) {
         pins |= SWJ_PIN_SWCLK;
     }
-    if (bk_gpio_get_input(SWDIO_GPIO)) {
+    if (s_swdio_output ? bk_gpio_get_output(SWDIO_GPIO)
+                       : bk_gpio_get_input(SWDIO_GPIO)) {
         pins |= SWJ_PIN_SWDIO;
     }
     if (bk_gpio_get_input(SWO_GPIO)) {
         pins |= SWJ_PIN_SWO;
     }
-    if (bk_gpio_get_input(TARGET_RESET_GPIO)) {
+    if (bk_gpio_get_output(TARGET_RESET_GPIO)) {
         pins |= SWJ_PIN_NRESET;
     }
     return pins;

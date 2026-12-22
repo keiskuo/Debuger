@@ -22,11 +22,15 @@
 #define DAP_USB_OUT_EP 0x02
 #define DAP_USB_PACKET_SIZE CMSIS_DAP_PACKET_SIZE
 #define DAP_USB_CONFIG_DESC_SIZE (9 + 9 + 9 + 7 + 7 + CDC_ACM_DESCRIPTOR_LEN)
-#define DAP_USB_VID 0xffff
-#define DAP_USB_PID 0x7258
+#define DAP_USB_VID 0x0D28  /* ARM Limited - DAPLINK VID */
+#define DAP_USB_PID 0x0204  /* DAPLINK PID */
 #define DAP_USB_MAX_POWER 250
 #define DAP_USB_LANGID 1033
 #define DAP_WORKER_STACK_SIZE 4096
+#define DAP_USB_MUSB_POWER_OFFSET 0x01
+#define DAP_USB_POWER_SOFTCONN 0x40
+#define DAP_USB_RECONNECT_MS 100
+#define DAP_USB_HID_INTERFACE_STRING_INDEX 0x04
 
 #define USB_SWITCH_GPIO GPIO_13
 
@@ -68,6 +72,12 @@ static const uint8_t s_dap_report_descriptor[] = {
     0x95, 0x40,
     0x75, 0x08,
     0x91, 0x02,
+    0x09, 0x01,
+    0x15, 0x00,
+    0x26, 0xff, 0x00,
+    0x95, 0x01,
+    0x75, 0x08,
+    0xb1, 0x02,
     0xc0,
 };
 
@@ -84,10 +94,10 @@ static const uint8_t s_dap_usb_descriptor[] = {
     0x03,
     0x00,
     0x00,
-    0x00,
+    DAP_USB_HID_INTERFACE_STRING_INDEX,
     0x09,
     HID_DESCRIPTOR_TYPE_HID,
-    0x11,
+    0x00,
     0x01,
     0x00,
     0x01,
@@ -109,16 +119,18 @@ static const uint8_t s_dap_usb_descriptor[] = {
     CDC_ACM_DESCRIPTOR_INIT(0x01, 0x83, 0x04, 0x84,
                             DAP_USB_PACKET_SIZE, 0x00),
     USB_LANGID_INIT(DAP_USB_LANGID),
-    0x1a, USB_DESCRIPTOR_TYPE_STRING,
-    'P', 0x00, 'r', 0x00, 'a', 0x00, 'c', 0x00, 't', 0x00, 'i', 0x00,
-    'c', 0x00, 'a', 0x00, 'l', 0x00, ' ', 0x00, 'P', 0x00, 'I', 0x00,
-    0x22, USB_DESCRIPTOR_TYPE_STRING,
-    'B', 0x00, 'K', 0x00, '7', 0x00, '2', 0x00, '5', 0x00, '8', 0x00,
+    0x16, USB_DESCRIPTOR_TYPE_STRING,
+    'D', 0x00, 'A', 0x00, 'P', 0x00, 'L', 0x00, 'I', 0x00,
+    'N', 0x00, 'K', 0x00, ' ', 0x00, 'P', 0x00, 'I', 0x00,
+    0x24, USB_DESCRIPTOR_TYPE_STRING,
+    'D', 0x00, 'A', 0x00, 'P', 0x00, 'L', 0x00, 'I', 0x00, 'N', 0x00, 'K', 0x00,
     ' ', 0x00, 'C', 0x00, 'M', 0x00, 'S', 0x00, 'I', 0x00, 'S', 0x00,
     '-', 0x00, 'D', 0x00, 'A', 0x00, 'P', 0x00,
-    0x18, USB_DESCRIPTOR_TYPE_STRING,
-    'B', 0x00, 'K', 0x00, '7', 0x00, '2', 0x00, '5', 0x00, '8', 0x00,
-    '-', 0x00, '0', 0x00, '0', 0x00, '0', 0x00, '1', 0x00,
+    0x14, USB_DESCRIPTOR_TYPE_STRING,
+    'D', 0x00, '0', 0x00, '0', 0x00, '0', 0x00, '-', 0x00, '0', 0x00, '0', 0x00, '0', 0x00, '1', 0x00,
+    0x1a, USB_DESCRIPTOR_TYPE_STRING,
+    'C', 0x00, 'M', 0x00, 'S', 0x00, 'I', 0x00, 'S', 0x00, '-', 0x00,
+    'D', 0x00, 'A', 0x00, 'P', 0x00, ' ', 0x00, 'v', 0x00, '1', 0x00,
     0x00,
 };
 
@@ -151,6 +163,17 @@ static int dap_hid_class_request(struct usb_setup_packet *setup,
         *length = 1;
         return 0;
     case HID_REQUEST_SET_REPORT:
+        if (HI_BYTE(setup->wValue) == HID_REPORT_OUTPUT &&
+            *data != NULL && *length > 0) {
+            uint32_t report_length = *length;
+            if (report_length > DAP_USB_PACKET_SIZE) {
+                report_length = DAP_USB_PACKET_SIZE;
+            }
+            memcpy(s_dap_out_buffer, *data, report_length);
+            s_dap_out_length = report_length;
+            s_dap_packet_ready = true;
+            (void)rtos_set_semaphore(&s_dap_work_semaphore);
+        }
         return 0;
     case HID_REQUEST_SET_IDLE:
         s_dap_hid_idle_duration = HI_BYTE(setup->wValue);
@@ -214,6 +237,22 @@ static void dap_usb_arm_out_endpoint(void)
         s_dap_out_armed = true;
     } else {
         BK_LOGE(TAG, "Unable to arm CMSIS-DAP OUT endpoint: %d\r\n", result);
+    }
+}
+
+static void dap_usb_soft_connect(bool enable)
+{
+    volatile uint8_t *power = (volatile uint8_t *)(USB_BASE +
+                                                   DAP_USB_MUSB_POWER_OFFSET);
+
+    /* The CH340 and the BK7258 both pull D+ high. Switching the TS3USB221
+     * mux alone therefore produces no disconnect edge at the host, so the
+     * host keeps the previous device and never re-enumerates. Toggle the
+     * BK7258 soft-connect bit to create an explicit detach/attach window. */
+    if (enable) {
+        *power |= DAP_USB_POWER_SOFTCONN;
+    } else {
+        *power &= (uint8_t)~DAP_USB_POWER_SOFTCONN;
     }
 }
 
@@ -319,12 +358,44 @@ static bk_err_t dap_usb_select_ch340_path(void)
 
 bk_err_t dap_usb_set_route(bool use_bk_usb)
 {
-    if (use_bk_usb && !s_usb_device_ready) {
-        return BK_FAIL;
+    bk_err_t result;
+
+    if (use_bk_usb) {
+        if (!s_usb_device_ready) {
+            result = bk_usb_open(USB_DEVICE_MODE);
+            if (result != BK_OK) {
+                BK_LOGE(TAG, "USB Device initialization failed: %d\r\n", result);
+                return result;
+            }
+            s_usb_device_ready = true;
+        }
+
+        /* Force a clean detach/attach on the BK7258 path. Both the CH340
+         * and the BK7258 hold D+ high, so moving the mux alone gives the
+         * host no disconnect edge and it keeps the previous device. */
+        dap_usb_soft_connect(false);
+        result = dap_usb_select_device_path();
+        if (result != BK_OK) {
+            dap_usb_soft_connect(true);
+            return result;
+        }
+        rtos_delay_milliseconds(DAP_USB_RECONNECT_MS);
+        dap_usb_soft_connect(true);
+        return BK_OK;
     }
 
-    return use_bk_usb ? dap_usb_select_device_path()
-                      : dap_usb_select_ch340_path();
+    /* Keep the BK device stack initialized and drop its D+ pull-up before
+     * moving the mux to CH340, so the host sees a real detach and then
+     * enumerates the CH340 cleanly. Calling bk_usb_close() here would crash
+     * because it unconditionally tears down the host stack and dereferences
+     * a NULL roothub (host mode was never initialized). */
+    dap_usb_soft_connect(false);
+    rtos_delay_milliseconds(DAP_USB_RECONNECT_MS);
+    result = dap_usb_select_ch340_path();
+    if (result != BK_OK) {
+        return result;
+    }
+    return BK_OK;
 }
 
 bool dap_usb_is_bk_usb_selected(void)
@@ -377,12 +448,11 @@ bk_err_t cmsis_dap_init(void)
     s_dap_interface.class_interface_handler = dap_hid_class_request;
     s_dap_interface.class_endpoint_handler = NULL;
     s_dap_interface.vendor_handler = NULL;
-    s_dap_interface.notify_handler = NULL;
+    s_dap_interface.notify_handler = dap_usb_notify;
     s_dap_interface.hid_report_descriptor = s_dap_report_descriptor;
     s_dap_interface.hid_report_descriptor_len =
         sizeof(s_dap_report_descriptor);
     usbd_add_interface(&s_dap_interface);
-    s_dap_interface.notify_handler = dap_usb_notify;
 
     s_dap_out_endpoint.ep_cb = dap_usb_out_callback;
     s_dap_out_endpoint.ep_addr = DAP_USB_OUT_EP;
@@ -398,6 +468,10 @@ bk_err_t cmsis_dap_init(void)
         return result;
     }
 
+    /* Power-on default is the CH340 route (P13 low). The BK7258 USB device
+     * stack is still initialized now so that selecting "BK USB + CAN" from
+     * the screen menu only has to flip P13 high; the host then sees D+
+     * attach and enumerates. */
     result = dap_usb_select_ch340_path();
     if (result != BK_OK) {
         BK_LOGE(TAG, "USB switch selection failed: %d\r\n", result);
@@ -407,14 +481,11 @@ bk_err_t cmsis_dap_init(void)
     result = bk_usb_open(USB_DEVICE_MODE);
     if (result != BK_OK) {
         BK_LOGE(TAG, "USB Device initialization failed: %d\r\n", result);
-        bk_err_t switch_result = dap_usb_select_ch340_path();
-        if (switch_result != BK_OK) {
-            BK_LOGE(TAG, "USB switch fallback failed: %d\r\n", switch_result);
-        }
         return result;
     }
 
     s_usb_device_ready = true;
-    BK_LOGI(TAG, "USB composite ready: CMSIS-DAP HID and CAN CDC ACM\r\n");
+    BK_LOGI(TAG, "USB composite ready: CMSIS-DAP HID and CAN CDC ACM "
+                 "(CH340 route selected at boot)\r\n");
     return BK_OK;
 }

@@ -1,4 +1,5 @@
 #include "can_tool.h"
+#include "cmsis_dap.h"
 
 #include <components/log.h>
 #include <driver/can.h>
@@ -282,8 +283,20 @@ void can_tool_process_command(char *command, char *response,
         return;
     }
 
+    if (argc == 2 && strcmp(argv[0], "dap") == 0 &&
+        strcmp(argv[1], "stat") == 0) {
+        cmsis_dap_debug_report(response, response_size);
+        return;
+    }
+
+    if (argc == 2 && strcmp(argv[0], "dap") == 0 &&
+        strcmp(argv[1], "hist") == 0) {
+        cmsis_dap_debug_history(response, response_size);
+        return;
+    }
+
     snprintf(response, response_size,
-             "Usage: can status|bitrate <125k|250k|500k|800k|1m>|send <id> <hex|->|read [timeout_ms]\r\n");
+             "Usage: can status|bitrate <125k|250k|500k|800k|1m>|send <id> <hex|->|read [timeout_ms]|dap stat|dap hist\r\n");
 }
 
 bk_err_t can_tool_init(void)
