@@ -23,11 +23,11 @@
 - ST7789 屏幕按 240×320 竖屏驱动；FPC 信号为 P2/SCL、P4/SDA、P3/DC、P7/CS、P5/RST、P6/BL。五向按键 K1–K5 为低电平有效，分别映射到 P30、P31、P27、P50、P48。
 - CAN 控制器使用 P44/CAN_TX、P45/CAN_RX 和 P46/CAN_STBY，默认 1 Mbps；BK7258 USB Device 侧提供 CDC ACM 虚拟串口，用于设置速率、发送标准 CAN 2.0 数据帧和读取接收帧。
 - 屏幕菜单使用 K5/K3 或 K4/K1 选择 USB 路径，K2 应用选择：BK7258 原生 USB（CMSIS-DAP HID + CAN CDC）或 CH340（UART0 下载/CLI）。两条路径由 P13 控制并互斥。
-- 屏幕使用的 P3/P4 与当前 SDIO Host 的 CMD/DATA0 引脚复用；屏幕启用时这两脚切换为 TFT DC/SDA，不能同时使用 SDIO 卡接口。屏幕引脚不与 UART2（P40/P41）、EEPROM I2C1（P42/P43）或 CAN（P44-P46）冲突。
+- 显示屏使用 P2/SCL、P3/DC、P4/SDA、P5/RST、P6/BL、P7/CS；TF 卡硬件使用 P14–P19 的 SDIO 信号（SD_CLK/SD_CMD/SD_D0–D3），两组引脚在原理图上没有复用。TF 卡尚未在固件中启用。屏幕引脚不与 UART2（P40/P41）、EEPROM I2C1（P42/P43）或 CAN（P44-P46）冲突。
 - 已配置 BK7258 双核分区、外设 GPIO 和 8 MB PSRAM。
 - 已通过 `make bk7258` 完成完整固件打包。
 
-TF 卡、音频和电池充电状态检测等功能仍待固件开发；TF 卡需与屏幕共享 P3/P4 引脚时分复用。屏幕初始化、按键扫描和 USB 路由选择已加入固件并通过完整编译；CMSIS-DAP HID + CAN CDC USB 枚举、USB 路由切换、SWD 目标连接及 Keil MDK 的擦除/编程/校验已在 STM32F407VET6 上验证。ST7789 显示效果、SWO 采集、EEPROM 实际读写、CAN 总线实际收发、按键开关机、UART2 实际收发以及电池/温度实际读数校准仍需上板验证。USB 描述符使用 ARM CMSIS-DAP 标识（VID `0x0D28`、PID `0x0204`、序列号 `D000-0001`），更换产品 VID/PID 时需同步更新 `ap/dap_usb.c` 与 `ap/cmsis_dap.c` 中的字符串。
+TF 卡、音频和电池充电状态检测等功能仍待固件开发；TF 卡硬件使用 P14–P19 的 SDIO 信号，与显示屏引脚分开。屏幕初始化、按键扫描和 USB 路由选择已加入固件并通过完整编译；CMSIS-DAP HID + CAN CDC USB 枚举、USB 路由切换、SWD 目标连接及 Keil MDK 的擦除/编程/校验已在 STM32F407VET6 上验证。ST7789 显示效果、SWO 采集、EEPROM 实际读写、CAN 总线实际收发、按键开关机、UART2 实际收发以及电池/温度实际读数校准仍需上板验证。USB 描述符使用 ARM CMSIS-DAP 标识（VID `0x0D28`、PID `0x0204`、序列号 `D000-0001`），更换产品 VID/PID 时需同步更新 `ap/dap_usb.c` 与 `ap/cmsis_dap.c` 中的字符串。
 
 ## 产品定位
 
@@ -99,7 +99,7 @@ TF 卡、音频和电池充电状态检测等功能仍待固件开发；TF 卡�
 | P8 | SWDIO | 未配置 |
 | P9 | SWCLK | 未配置 |
 | P10/P11 | UART0 RXD/TXD | UART0 RXD/TXD |
-| P2/P3/P4 | SDIO CLK/CMD/DATA0；屏幕分别使用 TFT SCL/DC/SDA | 屏幕运行时这些引脚配置为 GPIO，不能同时用于 SDIO |
+| P2/P3/P4 | TFT SCL/DC/SDA（屏幕初始化时由 SPI1/GPIO 使用） | 未配置 |
 | P5/P6/P7 | TFT RST/BL/CS | 屏幕运行时配置为 GPIO |
 | P13 | USB 数据开关 `USB_S`（硬件下拉默认低=CH340/UART0；固件启动时保持 CH340 路由，同时初始化 BK7258 USB Device 协议栈；由屏幕菜单手动切到 BK7258 原生 USB/CAN CDC 时置高） | 未配置 |
 | P27/P30/P31/P48/P50 | 五向按键 K3/K1/K2/K5/K4（低电平有效） | 未配置 |
