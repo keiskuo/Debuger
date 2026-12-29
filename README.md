@@ -18,6 +18,7 @@
 - CP 启动时打开 APP 的 CP1 电源模块。
 - UART0/CH340 用作升级与系统 CLI 调试控制台；UART2 外部调试串口默认配置为 115200 8N1，并提供命令用于调整波特率、发送和读取十六进制数据。
 - SWD 探针使用 P8/SWDIO、P9/SWCLK、P0/nRESET 和 P1/SWO；USB Device HID 提供 CMSIS-DAP v1 基础 SWD 命令和 UART 模式 SWO 采集，SWO 接收仅在内部使用 UART1，不作为外部串口。
+- 电池监测使用 BAT_AD（P28/ADC4）经 47K/100K 分压采样；板温监测使用 TEMP（P22/ADC5）与 10K NTC（B=3950）分压；后台每 2 秒更新，屏幕状态行和 CLI 可读取。电池百分比为按电压估算的值。
 - AT24C64 EEPROM 使用 I2C1（P42/SCL、P43/SDA），7 位地址为 `0x50`，容量 8 KB；UART0/CH340 CLI 提供信息查询、按地址读取和写入命令。
 - ST7789 屏幕按 240×320 竖屏驱动；FPC 信号为 P2/SCL、P4/SDA、P3/DC、P7/CS、P5/RST、P6/BL。五向按键 K1–K5 为低电平有效，分别映射到 P30、P31、P27、P50、P48。
 - CAN 控制器使用 P44/CAN_TX、P45/CAN_RX 和 P46/CAN_STBY，默认 1 Mbps；BK7258 USB Device 侧提供 CDC ACM 虚拟串口，用于设置速率、发送标准 CAN 2.0 数据帧和读取接收帧。
@@ -26,7 +27,7 @@
 - 已配置 BK7258 双核分区、外设 GPIO 和 8 MB PSRAM。
 - 已通过 `make bk7258` 完成完整固件打包。
 
-TF 卡、音频和电池检测等功能仍待固件开发；TF 卡需与屏幕共享 P3/P4 引脚时分复用。屏幕初始化、按键扫描和 USB 路由选择已加入固件并通过完整编译；CMSIS-DAP HID + CAN CDC USB 枚举、USB 路由切换、SWD 目标连接及 Keil MDK 的擦除/编程/校验已在 STM32F407VET6 上验证。ST7789 显示效果、SWO 采集、EEPROM 实际读写、CAN 总线实际收发、按键开关机及 UART2 实际收发仍需上板验证。USB 描述符使用 ARM CMSIS-DAP 标识（VID `0x0D28`、PID `0x0204`、序列号 `D000-0001`），更换产品 VID/PID 时需同步更新 `ap/dap_usb.c` 与 `ap/cmsis_dap.c` 中的字符串。
+TF 卡、音频和电池充电状态检测等功能仍待固件开发；TF 卡需与屏幕共享 P3/P4 引脚时分复用。屏幕初始化、按键扫描和 USB 路由选择已加入固件并通过完整编译；CMSIS-DAP HID + CAN CDC USB 枚举、USB 路由切换、SWD 目标连接及 Keil MDK 的擦除/编程/校验已在 STM32F407VET6 上验证。ST7789 显示效果、SWO 采集、EEPROM 实际读写、CAN 总线实际收发、按键开关机、UART2 实际收发以及电池/温度实际读数校准仍需上板验证。USB 描述符使用 ARM CMSIS-DAP 标识（VID `0x0D28`、PID `0x0204`、序列号 `D000-0001`），更换产品 VID/PID 时需同步更新 `ap/dap_usb.c` 与 `ap/cmsis_dap.c` 中的字符串。
 
 ## 产品定位
 
@@ -105,34 +106,49 @@ TF 卡、音频和电池检测等功能仍待固件开发；TF 卡需与屏幕�
 | P42/P43 | I2C1 SCL/SDA（AT24C64 EEPROM） | I2C1 SCL/SDA |
 | P40/P41 | UART2 RXD/TXD | UART2 RXD/TXD |
 | P44/P45/P46 | CAN TX/RX/STBY | 未配置 |
-| P22-P27 | 未配置 | QSPI0 时钟、片选和数据线 |
+| P22 | TEMP 热敏电阻（ADC5，默认映射为 ADC5） | ADC5（默认映射；不再占用 QSPI0_CLK） |
+| P23-P27 | 未配置 | QSPI0 CSN/IO0-IO3（默认映射；P22 已用于 TEMP，外部 QSPI0 Flash 不可用） |
+| P28 | BAT_AD 电池电压（ADC4，默认映射为 ADC4） | ADC4（默认映射） |
 
 屏幕运行时会将 TFT 和按键引脚切换为 GPIO。更完整的默认外设映射见两个 `usr_gpio_cfg.h` 文件。
 
 ### UART2 调试命令
 
-通过 UART0/CH340 进入系统 CLI：
+UART0/CH340 的系统 shell 运行在 CP 核；AP 核命令需要加 `ap_cmd` 前缀，`ap_cmd` 会把该行后续内容转发到 AP 执行：
 
 ```text
-target_uart status
-target_uart baud 9600
-target_uart send 48656C6C6F0D0A
-target_uart read 1000
+ap_cmd target_uart status
+ap_cmd target_uart baud 9600
+ap_cmd target_uart send 48656C6C6F0D0A
+ap_cmd target_uart read 1000
 ```
 
 `send` 接收无空格的十六进制字节串（最多 48 字节）；`read` 等待指定毫秒数（默认 1000，最大 60000），并以十六进制输出最多 32 字节。UART2 的 TX/RX 接到扩展排针 U6，默认 115200 8N1。
 
 ### AT24C64 EEPROM 命令
 
-通过 UART0/CH340 进入系统 CLI，可查询 EEPROM 信息、读取或写入数据：
+通过 UART0/CH340 的系统 CLI（AP 核命令需要 `ap_cmd` 前缀），可查询 EEPROM 信息、读取或写入数据：
 
 ```text
-eeprom info
-eeprom read 0x0000 16
-eeprom write 0x0000 01020304
+ap_cmd eeprom info
+ap_cmd eeprom read 0x0000 16
+ap_cmd eeprom write 0x0000 01020304
 ```
 
 地址范围为 `0x0000`–`0x1FFF`；单次读写最多 64 字节。写入按 32 字节页边界拆分，并等待 EEPROM 写周期完成。
+
+### 电池与温度监测
+
+通过 UART0/CH340 系统 CLI（AP 核命令需要 `ap_cmd` 前缀）可查询后台监测结果：
+
+```text
+ap_cmd battery status
+ap_cmd battery voltage
+ap_cmd battery temp
+ap_cmd temp
+```
+
+`battery status` 同时输出电池电压、估算电量、板温和两路 ADC 引脚电压；`battery voltage` 只输出电池信息，`battery temp` 或 `temp` 只输出板温。电池电量百分比由单体锂离子电池电压表估算，NTC 温度按 10K、B=3950、3.3V 分压网络换算，实际读数需上板校准。在 CAN CDC 串口中运行 AP 命令不需要 `ap_cmd` 前缀，可直接输入 `battery` 或 `temp`。
 
 ### USB CDC CAN 调试命令
 
@@ -147,13 +163,13 @@ can read 1000
 
 发送命令使用标准 11 位 ID（十进制，或 `0x` 前缀十六进制），数据为无空格十六进制（最多 8 字节）；用 `-` 发送零长度帧。接收命令读取一帧，超时范围为 1–60000 ms。CAN 速率可设为 125k、250k、500k、800k 或 1m；目标总线节点必须配置为相同速率。
 
-同一 CDC 串口还提供 CMSIS-DAP 诊断命令 `dap stat` 和 `dap hist`，分别输出 DAP 命令/SWD ACK 统计和最近命令历史，用于排查探针连接问题。
+同一 CDC 串口还提供 CMSIS-DAP 诊断命令 `dap stat` 和 `dap hist`，分别输出 DAP 命令/SWD ACK 统计和最近命令历史，用于排查探针连接问题；也可用 `battery` 和 `temp` 查询电池与板温。
 
 UART0/CH340 与 CAN CDC 是同一 USB-C 接口的两种互斥路由，不能同时通过该接口使用；选择 CH340 路径时，BK7258 原生 USB 上的 CAN CDC/HID 不可用。UART2 位于独立的外部串口，不由 P13 切换。
 
 ### ST7789 屏幕与五向按键
 
-上电默认使用 CH340 UART0，便于下载和查看启动日志；固件启动时已初始化 BK7258 USB Device 协议栈，但 P13 保持低电平，BK7258 的 D+/D- 与 USB-C 断开。屏幕启动后显示 USB 路径选择菜单；按键实测方向为 K5（上）、K3（下）、K4（左）、K1（右），K2 确认并切换 P13：`BK USB + CAN` 使用 CMSIS-DAP HID 与 CAN CDC；`CH340 UART0` 使用 UART0 下载/CLI。将 P13 切到高电平后，BK7258 的 D+/D- 接入 USB-C，主机应重新枚举出 CMSIS-DAP 与 CAN CDC。面板按 240×320 竖屏配置，实际屏幕方向与显示效果需上板确认。
+上电默认使用 CH340 UART0，便于下载和查看启动日志；固件启动时已初始化 BK7258 USB Device 协议栈，但 P13 保持低电平，BK7258 的 D+/D- 与 USB-C 断开。屏幕启动后显示 USB 路径选择菜单，底部状态行显示电池电压和板温；按键实测方向为 K5（上）、K3（下）、K4（左）、K1（右），K2 确认并切换 P13：`BK USB + CAN` 使用 CMSIS-DAP HID 与 CAN CDC；`CH340 UART0` 使用 UART0 下载/CLI。将 P13 切到高电平后，BK7258 的 D+/D- 接入 USB-C，主机应重新枚举出 CMSIS-DAP 与 CAN CDC。面板按 240×320 竖屏配置，实际屏幕方向与显示效果需上板确认。
 
 ## 构建环境
 

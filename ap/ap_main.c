@@ -4,6 +4,7 @@
 
 #include "can_tool.h"
 #include "dap_usb_route.h"
+#include "battery_monitor.h"
 #include "eeprom_tool.h"
 #include "screen.h"
 
@@ -49,6 +50,11 @@ int main(void)
     result = can_tool_init();
     if (result != BK_OK) {
         BK_LOGE(TAG, "CAN tool initialization failed: %d\r\n", result);
+    }
+
+    result = battery_monitor_init();
+    if (result != BK_OK) {
+        BK_LOGE(TAG, "Battery monitor initialization failed: %d\r\n", result);
     }
 
     result = cmsis_dap_init();

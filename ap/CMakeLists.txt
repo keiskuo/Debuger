@@ -2,6 +2,7 @@ set(incs .)
 set(srcs
     ap_main.c
     power_manager.c
+    battery_monitor.c
     target_uart.c
     eeprom_tool.c
     screen.c

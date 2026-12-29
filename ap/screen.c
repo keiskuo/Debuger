@@ -1,5 +1,6 @@
 #include "screen.h"
 
+#include "battery_monitor.h"
 #include "dap_usb_route.h"
 
 #include <common/bk_include.h>
@@ -11,6 +12,8 @@
 
 #include "gpio_driver.h"
 
+#include <stdio.h>
+
 #define TAG "screen"
 
 #define SCREEN_WIDTH 240
@@ -20,7 +23,8 @@
 #define SCREEN_KEY_COUNT 5
 #define SCREEN_KEY_SCAN_MS 20
 #define SCREEN_KEY_DEBOUNCE_SCANS 2
-#define SCREEN_WORKER_STACK_SIZE 2048
+#define SCREEN_WORKER_STACK_SIZE 4096
+#define SCREEN_STATUS_UPDATE_MS 1000U
 
 #define SCREEN_TFT_DC_GPIO GPIO_3
 #define SCREEN_TFT_RESET_GPIO GPIO_5
@@ -372,11 +376,47 @@ static bk_err_t screen_render_cards(void)
 static bk_err_t screen_render_status(void)
 {
     bk_err_t result = screen_fill_rect(0, 304, SCREEN_WIDTH, 16, COLOR_BLACK);
-    if (result == BK_OK && s_route_error) {
-        result = screen_draw_text(10, 306, "USB INIT ERROR", 1,
-                                  COLOR_ERROR, COLOR_BLACK);
+    if (result != BK_OK) {
+        return result;
     }
-    return result;
+    if (s_route_error) {
+        return screen_draw_text(10, 306, "USB INIT ERROR", 1,
+                                COLOR_ERROR, COLOR_BLACK);
+    }
+
+    battery_monitor_status_t status;
+    battery_monitor_get_status(&status);
+
+    char text[40];
+    if (status.battery_valid && status.temperature_valid) {
+        int32_t temperature = status.temperature_c10;
+        uint32_t magnitude = temperature < 0
+                                 ? (uint32_t)(-temperature)
+                                 : (uint32_t)temperature;
+        snprintf(text, sizeof(text), "BAT %u.%02uV T %s%u.%uC",
+                 (unsigned)(status.battery_mv / 1000U),
+                 (unsigned)((status.battery_mv % 1000U) / 10U),
+                 temperature < 0 ? "-" : "",
+                 (unsigned)(magnitude / 10U),
+                 (unsigned)(magnitude % 10U));
+    } else if (status.battery_valid) {
+        snprintf(text, sizeof(text), "BAT %u.%02uV",
+                 (unsigned)(status.battery_mv / 1000U),
+                 (unsigned)((status.battery_mv % 1000U) / 10U));
+    } else if (status.temperature_valid) {
+        int32_t temperature = status.temperature_c10;
+        uint32_t magnitude = temperature < 0
+                                 ? (uint32_t)(-temperature)
+                                 : (uint32_t)temperature;
+        snprintf(text, sizeof(text), "T %s%u.%uC",
+                 temperature < 0 ? "-" : "",
+                 (unsigned)(magnitude / 10U),
+                 (unsigned)(magnitude % 10U));
+    } else {
+        snprintf(text, sizeof(text), "BAT -- TEMP --");
+    }
+
+    return screen_draw_text(10, 306, text, 1, COLOR_TEXT_MUTED, COLOR_BLACK);
 }
 
 static void screen_handle_key(screen_key_t key)
@@ -419,6 +459,7 @@ static void screen_worker_thread(beken_thread_arg_t arg)
 {
     uint8_t debounce_count[SCREEN_KEY_COUNT] = {0};
     bool stable_pressed[SCREEN_KEY_COUNT] = {false};
+    uint32_t last_status_update = rtos_get_time();
     (void)arg;
 
     while (s_screen_thread_running) {
@@ -437,6 +478,16 @@ static void screen_worker_thread(beken_thread_arg_t arg)
             stable_pressed[i] = pressed;
             if (pressed) {
                 screen_handle_key((screen_key_t)i);
+            }
+        }
+
+        uint32_t now = rtos_get_time();
+        if ((uint32_t)(now - last_status_update) >= SCREEN_STATUS_UPDATE_MS) {
+            last_status_update = now;
+            bk_err_t status_result = screen_render_status();
+            if (status_result != BK_OK) {
+                BK_LOGE(TAG, "Periodic status update failed: %d\r\n",
+                        status_result);
             }
         }
 

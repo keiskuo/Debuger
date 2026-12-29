@@ -1,4 +1,5 @@
 #include "can_tool.h"
+#include "battery_monitor.h"
 #include "cmsis_dap.h"
 
 #include <components/log.h>
@@ -295,8 +296,33 @@ void can_tool_process_command(char *command, char *response,
         return;
     }
 
+    if (argc >= 1 && strcmp(argv[0], "battery") == 0) {
+        char line[160];
+        if (argc == 1 ||
+            (argc == 2 && strcmp(argv[1], "status") == 0)) {
+            battery_monitor_format_status(line, sizeof(line));
+        } else if (argc == 2 && strcmp(argv[1], "voltage") == 0) {
+            battery_monitor_format_battery(line, sizeof(line));
+        } else if (argc == 2 && strcmp(argv[1], "temp") == 0) {
+            battery_monitor_format_temperature(line, sizeof(line));
+        } else {
+            snprintf(response, response_size,
+                     "Usage: battery status|voltage|temp\r\n");
+            return;
+        }
+        snprintf(response, response_size, "%s\r\n", line);
+        return;
+    }
+
+    if (argc == 1 && strcmp(argv[0], "temp") == 0) {
+        char line[80];
+        battery_monitor_format_temperature(line, sizeof(line));
+        snprintf(response, response_size, "%s\r\n", line);
+        return;
+    }
+
     snprintf(response, response_size,
-             "Usage: can status|bitrate <125k|250k|500k|800k|1m>|send <id> <hex|->|read [timeout_ms]|dap stat|dap hist\r\n");
+             "Usage: can status|bitrate <125k|250k|500k|800k|1m>|send <id> <hex|->|read [timeout_ms]|dap stat|dap hist|battery|temp\r\n");
 }
 
 bk_err_t can_tool_init(void)
