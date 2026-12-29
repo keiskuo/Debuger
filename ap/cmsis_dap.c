@@ -182,7 +182,7 @@ static uint8_t dap_swd_xfer(uint8_t request, uint32_t write_data,
 static void dap_info(const uint8_t *request, size_t request_length,
                      uint8_t *response)
 {
-    static const char vendor[] = "Practical PI";
+    static const char vendor[] = "BK7258";
     static const char product[] = "DAPLINK CMSIS-DAP";
     static const char serial[] = "D000-0001";
     static const char version[] = "1.0";

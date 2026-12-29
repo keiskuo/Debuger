@@ -13,7 +13,7 @@
 - P39/GPIO39 用作低电平有效的 `KEY_IN` 输入，R4 将其上拉，Q3 在 SW2 按下时将其拉低。
 - 运行时按键连续按住 2 秒，AP 核释放 `PWR_EN` 并停止运行；用户松开 SW2 后，DC-DC `EN` 失去按键和保持信号，系统断电。
 - 上电保持后需先松开本次开机按键，随后才启用运行期长按关机检测，避免一次长按被当成两次操作。
-- AP 核完成电源保持后初始化系统，并通过 UART 输出 `READY: Hello Practical PI BK7258`。
+- AP 核完成电源保持后初始化系统，并通过 UART 输出 `READY: BK7258 debugger ready`。
 - CP 核初始化并注册 CP 用户入口。
 - CP 启动时打开 APP 的 CP1 电源模块。
 - UART0/CH340 用作升级与系统 CLI 调试控制台；UART2 外部调试串口默认配置为 115200 8N1，并提供命令用于调整波特率、发送和读取十六进制数据。
@@ -229,7 +229,7 @@ Flash 分区定义位于 [`partitions/bk7258/auto_partitions.csv`](partitions/bk
 4. 应能看到：
 
 ```text
-READY: Hello Practical PI BK7258
+READY: BK7258 debugger ready
 ```
 
 5. 上电默认走 CH340 路径（UART0 日志/下载）。在屏幕菜单用 K5/K3（或 K4/K1）选中 `BK USB + CAN` 并按 K2 应用后，P13 置高，BK7258 的 D+/D- 接入 USB-C，主机应重新枚举出 CMSIS-DAP 复合设备：

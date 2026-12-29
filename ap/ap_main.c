@@ -8,7 +8,7 @@
 #include "eeprom_tool.h"
 #include "screen.h"
 
-#define TAG "Practical PI"
+#define TAG "BK7258"
 
 void power_manager_init(void);
 void power_manager_early_init(void);
@@ -67,6 +67,6 @@ int main(void)
         BK_LOGE(TAG, "Screen initialization failed: %d\r\n", result);
     }
 
-    BK_LOGI(TAG, "READY: Hello Practical PI BK7258\r\n");
+    BK_LOGI(TAG, "READY: BK7258 debugger ready\r\n");
     return 0;
 }
